@@ -53,6 +53,8 @@ class ProviderPreset:
     # model-fetch command returns exactly these so the UI shows a dropdown instead
     # of a free-text box, avoiding typos.
     selectable_models: tuple[str, ...] = ()
+    # The preset's own direct API honors an explicit generation limit.
+    supports_max_output_tokens: bool = False
 
     @property
     def configuration_mode(self) -> Literal["api", "subscription"]:
@@ -98,6 +100,7 @@ PRESETS: tuple[ProviderPreset, ...] = (
         "https://api.openai.com/v1",
         "OPENAI_API_KEY",
         declared_capabilities=_RICH,
+        supports_max_output_tokens=True,
     ),
     ProviderPreset(
         "anthropic",
@@ -107,6 +110,7 @@ PRESETS: tuple[ProviderPreset, ...] = (
         "https://api.anthropic.com",
         "ANTHROPIC_API_KEY",
         declared_capabilities=_RICH,
+        supports_max_output_tokens=True,
         note=(
             "Uses an Anthropic API key. To use a Claude Code subscription instead, select the "
             "separate Claude Code ACP preset; it wraps the official Claude Code CLI with the "
@@ -122,6 +126,7 @@ PRESETS: tuple[ProviderPreset, ...] = (
         "https://generativelanguage.googleapis.com",
         "GOOGLE_API_KEY",
         declared_capabilities=_RICH,
+        supports_max_output_tokens=True,
     ),
     ProviderPreset(
         "vertex",
@@ -130,6 +135,7 @@ PRESETS: tuple[ProviderPreset, ...] = (
         "google-cloud",
         auth="adc",
         declared_capabilities=_RICH,
+        supports_max_output_tokens=True,
     ),
     ProviderPreset(
         "azure-openai",

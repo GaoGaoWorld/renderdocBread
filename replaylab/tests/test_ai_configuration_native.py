@@ -82,6 +82,7 @@ def test_embedded_catalog_and_input_schemas_match_backend(native):
         assert row["command"] == list(preset.command)
         assert row["authenticationUi"] == preset.authentication_ui
         assert row["supportsModelDiscovery"] == preset.supports_model_discovery
+        assert row.get("supportsMaxOutputTokens", False) == preset.supports_max_output_tokens
     assert add(native)["exitCode"] == 0
     row = json.loads(native("profile", "list", "--json")["output"])[0]
     assert row["runInputSchemas"] == list(SUPPORTED_CONVERSATION_SCHEMAS)
@@ -97,6 +98,44 @@ def test_offline_add_edit_and_default_are_readable_by_the_backend(native):
     assert store.active_profile == "second"
     assert store.profiles["test-local"].title == "改名"
     assert store.profiles["test-local"].models == ["model-b"]
+
+
+def test_maximum_output_tokens_can_be_set_and_cleared_without_losing_model_efforts(native):
+    models = ("--allowed-model", "gpt-5.4", "--default-model", "gpt-5.4")
+    efforts = {"gpt-5.4": ["high"]}
+    result = native(
+        "profile", "add", "limited", "--preset", "openai", *models,
+        "--model-reasoning-efforts-json", json.dumps(efforts), "--json",
+    )
+    assert result["exitCode"] == 0, result
+    assert "max_output_tokens" not in ProfileStore(native.path).load().profiles["limited"].options
+
+    for value, expected in (("2048", {"max_output_tokens": 2048}), ("", {})):
+        result = native(
+            "profile", "update", "limited", *models, "--option", f"max_output_tokens={value}", "--json",
+        )
+        assert result["exitCode"] == 0, result
+        profile = ProfileStore(native.path).load().profiles["limited"]
+        assert profile.options == expected
+        assert json.loads(result["output"])["modelReasoningEfforts"] == efforts
+
+
+@pytest.mark.parametrize(
+    ("preset", "options"),
+    [
+        ("ollama", ("--option", "max_output_tokens=2048")),
+        ("antigravity-acp", ("--option", "max_output_tokens=2048")),
+        ("openai", ("--base-url", "https://custom.invalid/v1", "--option", "max_output_tokens=2048")),
+        ("openai", ("--option", "max_output_tokens=0")),
+        ("openai", ("--option", "max_output_tokens=2048.5")),
+        ("openai", ("--option", "max_output_tokens=1000001")),
+    ],
+)
+def test_maximum_output_tokens_rejects_unsupported_connections_and_invalid_values(native, preset, options):
+    result = add(native, "limited", preset, "model-a", *options)
+    assert result["exitCode"] != 0, result
+    assert "max_output_tokens" in result["diagnostic"]
+    assert not native.path.exists()
 
 
 def test_legacy_profile_and_unrelated_metadata_survive_edit(native):

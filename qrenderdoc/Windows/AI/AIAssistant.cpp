@@ -71,6 +71,7 @@
 #include <QIcon>
 #include <QImage>
 #include <QImageReader>
+#include <QIntValidator>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -9826,6 +9827,19 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
         apiForm->addRow(tr("Azure API version"), azureVersion);
         apiForm->addRow(tr("Vertex project"), vertexProject);
         apiForm->addRow(tr("Vertex location"), vertexLocation);
+        QLineEdit *maxOutputTokens = new QLineEdit(apiPage);
+        maxOutputTokens->setObjectName(QStringLiteral("AIMaxOutputTokens"));
+        maxOutputTokens->setPlaceholderText(tr("Provider default"));
+        maxOutputTokens->setToolTip(
+            tr("Limits generated tokens per request. Some models count thinking tokens toward "
+               "this limit. Leave blank to use the provider default."));
+        QIntValidator *outputTokenValidator =
+            new QIntValidator(1, AIConfiguration::MaximumOutputTokens, maxOutputTokens);
+        QLocale numberLocale = QLocale::c();
+        numberLocale.setNumberOptions(QLocale::RejectGroupSeparator);
+        outputTokenValidator->setLocale(numberLocale);
+        maxOutputTokens->setValidator(outputTokenValidator);
+        apiForm->addRow(tr("Maximum output tokens"), maxOutputTokens);
         apiForm->addRow(QString(), apiHint);
         modePages->addWidget(apiPage);
 
@@ -9950,6 +9964,12 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
         auto selectedProviderMatchesEditingProfile = [&]() {
           // i18n-ignore: ReplayLab profile JSON field used only for identity comparison.
           return !editing || existing.value(lit("preset")).toString() == selectedPresetId();
+        };
+        auto updateOutputTokenVisibility = [&]() {
+          const bool supported = AIConfiguration::supportsMaximumOutputTokens(
+              presetObject(selectedPresetId()), baseUrl->text());
+          maxOutputTokens->setVisible(supported);
+          apiForm->labelForField(maxOutputTokens)->setVisible(supported);
         };
         auto canFetchSavedAcpModels = [&]() {
           if(!profileExists || !selectedProviderMatchesEditingProfile() || !trustACP->isChecked() ||
@@ -10155,6 +10175,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
             defaultModel->clear();
             customModel->clear();
             apiKey->clear();
+            maxOutputTokens->clear();
             hasStoredCredential = false;
             credentialStoreSupported = true;
             rememberKeyTouched = false;
@@ -10334,6 +10355,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                      "for its interactive sign-in to finish, and then test ACP automatically."));
             agentHint->setText(localizeProviderCatalogField(preset, "note"));
           }
+          updateOutputTokenVisibility();
         };
         auto updateDefaultModels = [&]() {
           const QString previous = defaultModel->currentData().toString();
@@ -10386,6 +10408,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                     refreshCredentialStatus();
                 });
         connect(baseUrl, &QLineEdit::textChanged, &dialog, [&](const QString &) {
+          updateOutputTokenVisibility();
           if(selectedPresetId() == lit("azure-openai"))
             updateProvider();
         });
@@ -11325,6 +11348,9 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           // path. This makes the following refresh visibility-only instead of a provider change.
           lastPresetId = selectedPresetId();
           updateProvider();
+          const int outputTokens = options.value(QStringLiteral("max_output_tokens")).toInt();
+          if(outputTokens > 0 && !maxOutputTokens->isHidden())
+            maxOutputTokens->setText(QString::number(outputTokens));
           updateDefaultModels();
         }
         else
@@ -11357,6 +11383,18 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           const QJsonObject preset = presetObject(presetId);
           if(presetId.isEmpty())
             return;
+          const QString apiAddress = baseUrl->text().trimmed();
+          const bool supportsOutputTokens =
+              AIConfiguration::supportsMaximumOutputTokens(preset, apiAddress);
+          if(supportsOutputTokens && !maxOutputTokens->text().isEmpty() &&
+             !maxOutputTokens->hasAcceptableInput())
+          {
+            QMessageBox::warning(&dialog, tr("Maximum output tokens"),
+                                 tr("Enter a whole number from 1 to %1, or leave the field blank.")
+                                     .arg(AIConfiguration::MaximumOutputTokens));
+            maxOutputTokens->setFocus();
+            return;
+          }
           if(presetId == lit("azure-openai") && azureVersion->isVisible() &&
              azureVersion->text().trimmed().isEmpty())
           {
@@ -11423,12 +11461,27 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           }
           if(mode->currentData().toString() == lit("model"))
           {
-            if(!baseUrl->text().trimmed().isEmpty())
-              arguments << lit("--base-url") << baseUrl->text().trimmed();
+            if(!apiAddress.isEmpty() || supportsOutputTokens)
+              arguments << QStringLiteral("--base-url") << apiAddress;
             const QString keyEnvironment = preset.value(lit("apiKeyEnv")).toString();
             if(!keyEnvironment.isEmpty())
               arguments << lit("--api-key-env") << keyEnvironment;
             arguments << lit("--capability") << lit("tools");
+            const bool hadSupportedOutputTokens =
+                editing &&
+                AIConfiguration::supportsMaximumOutputTokens(
+                    presetObject(existing.value(QStringLiteral("preset")).toString()),
+                    existing.value(QStringLiteral("endpoint")).toString()) &&
+                existing.value(QStringLiteral("options"))
+                    .toObject()
+                    .contains(QStringLiteral("max_output_tokens"));
+            if(supportsOutputTokens || hadSupportedOutputTokens)
+            {
+              // An empty option removes an existing limit and restores backend defaults.
+              arguments << QStringLiteral("--option")
+                        << (QStringLiteral("max_output_tokens=") +
+                            (supportsOutputTokens ? maxOutputTokens->text() : QString()));
+            }
             if(presetId == lit("azure-openai") && azureVersion->isVisible() &&
                !azureVersion->text().trimmed().isEmpty())
               arguments << lit("--option")

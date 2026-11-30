@@ -120,11 +120,15 @@ QString endpointFor(const QJsonObject &row, const QJsonObject &preset)
 QJsonObject reasoningEffortBinding(const QJsonObject &row)
 {
   QJsonObject binding;
-  for(const char *field : {"preset", "api_key_env", "command", "agent_env", "options"})
+  for(const char *field : {"preset", "api_key_env", "command", "agent_env"})
   {
     const QString key = QString::fromLatin1(field);
     binding[key] = row.value(key);
   }
+  QJsonObject options = row.value(QStringLiteral("options")).toObject();
+  // The output limit only affects generation, so it does not invalidate model effort discovery.
+  options.remove(QStringLiteral("max_output_tokens"));
+  binding[QStringLiteral("options")] = options;
   const QJsonObject preset = presetFor(row.value(QStringLiteral("preset")).toString());
   binding[QStringLiteral("endpoint")] = endpointFor(row, preset);
   return binding;
@@ -582,6 +586,29 @@ QJsonArray AIConfiguration::providerPresets()
   return catalog().value(QStringLiteral("presets")).toArray();
 }
 
+bool AIConfiguration::supportsMaximumOutputTokens(const QJsonObject &preset, const QString &baseUrl)
+{
+  if(!preset.value(QStringLiteral("supportsMaxOutputTokens")).toBool())
+    return false;
+  QString address = baseUrl.trimmed();
+  if(address.isEmpty())
+    return true;
+
+  const QString defaultAddress = preset.value(QStringLiteral("baseUrl")).toString();
+  if(preset.value(QStringLiteral("protocol")).toString() == QStringLiteral("google-genai"))
+  {
+    while(address.endsWith(QLatin1Char('/')))
+      address.chop(1);
+    return address == defaultAddress;
+  }
+
+  // A custom gateway may accept a different request field from the preset's provider.
+  const QUrl vendor(defaultAddress);
+  const QUrl endpoint(address, QUrl::StrictMode);
+  return endpoint.isValid() && !vendor.host().isEmpty() && endpoint.scheme() == vendor.scheme() &&
+         endpoint.host() == vendor.host() && endpoint.port(443) == vendor.port(443);
+}
+
 bool AIConfiguration::handles(const QStringList &arguments)
 {
   if(arguments.size() < 2 || arguments[0] != QStringLiteral("profile"))
@@ -704,6 +731,7 @@ AIConfiguration::Reply AIConfiguration::execute(const QStringList &arguments, co
       }
       QJsonArray models, capabilities;
       QJsonDocument fetchedEfforts;
+      bool outputTokenLimitChanged = false;
       // Qt 5.9 can invalidate a nested object's binary offsets when the owning row is edited.
       // Give options independent storage before changing the row and reinserting it.
       QJsonObject options =
@@ -756,6 +784,24 @@ AIConfiguration::Reply AIConfiguration::execute(const QStringList &arguments, co
         {
           const QString key = value.section(QLatin1Char('='), 0, 0);
           const QString setting = value.mid(key.size() + 1);
+          if(key == QStringLiteral("max_output_tokens"))
+          {
+            outputTokenLimitChanged = true;
+            if(setting.isEmpty() && value.contains(QLatin1Char('=')))
+              options.remove(key);
+            else
+            {
+              bool ok = false;
+              const int tokens = setting.toInt(&ok);
+              if(!ok || tokens < 1 || tokens > MaximumOutputTokens)
+              {
+                reply.diagnostic = invalidSettings(key);
+                return reply;
+              }
+              options[key] = tokens;
+            }
+            continue;
+          }
           if(!QStringList({QStringLiteral("api_version"), QStringLiteral("project"),
                            QStringLiteral("location"), QStringLiteral("subscription_auth_flow"),
                            QStringLiteral("allow_unsandboxed_agent")})
@@ -785,6 +831,13 @@ AIConfiguration::Reply AIConfiguration::execute(const QStringList &arguments, co
           if(flag == QStringLiteral("--default-model"))
             row[QStringLiteral("model")] = value;
         }
+      }
+      if(outputTokenLimitChanged && options.contains(QStringLiteral("max_output_tokens")) &&
+         !supportsMaximumOutputTokens(presetFor(row.value(QStringLiteral("preset")).toString()),
+                                      row.value(QStringLiteral("base_url")).toString()))
+      {
+        reply.diagnostic = invalidSettings(QStringLiteral("max_output_tokens"));
+        return reply;
       }
       // An empty model selection on a subscription deliberately clears the prior selection.
       row[QStringLiteral("models")] = models;

@@ -89,6 +89,21 @@ def test_gemini_thinking_budget_reaches_real_request_config(options, expected):
         asyncio.run(model.client.aio.aclose())
 
 
+@pytest.mark.parametrize("limit", [None, 512])
+def test_gemini_saved_default_endpoint_uses_explicit_output_limit(limit):
+    options = {} if limit is None else {"max_output_tokens": limit}
+    profile = Profile("test", "gemini", "gemini-3-pro-preview",
+                      base_url="https://generativelanguage.googleapis.com/", options=options)
+    model = langchain_models.build_chat_model(
+        profile, reasoning_effort="low", environ={profile.key_env: "synthetic-key"}
+    )
+    try:
+        assert model._prepare_params(stop=None).max_output_tokens == limit
+    finally:
+        model.client.close()
+        asyncio.run(model.client.aio.aclose())
+
+
 def test_reasoning_effort_is_model_and_provider_specific():
     assert native_reasoning_efforts(Profile("test", "openai", "gpt-5.4"), "gpt-5.4-2026-03-05") == (
         "none", "low", "medium", "high", "xhigh"
@@ -118,6 +133,54 @@ def test_openai_explicit_reasoning_effort_reaches_request_without_rewriting_lega
     finally:
         model.root_client.close()
         asyncio.run(model.root_async_client.close())
+
+
+@pytest.mark.parametrize(("surface", "token_field"), [
+    ("chat", "max_completion_tokens"),
+    ("responses", "max_output_tokens"),
+])
+@pytest.mark.parametrize("limit", [None, 512])
+def test_openai_explicit_output_limit_reaches_request_and_default_omits_it(
+    surface, token_field, limit
+):
+    options = {"api": surface}
+    if limit is not None:
+        options["max_output_tokens"] = limit
+    profile = Profile("test", "openai", "gpt-4.1-mini", options=options)
+    model = langchain_models.build_chat_model(profile, environ={profile.key_env: "synthetic-key"})
+    try:
+        payload = model._get_request_payload([HumanMessage(content="fixture")])
+        limits = {key: payload[key] for key in ("max_tokens", "max_completion_tokens", "max_output_tokens")
+                  if key in payload}
+        assert limits == ({} if limit is None else {token_field: limit})
+    finally:
+        model.root_client.close()
+        asyncio.run(model.root_async_client.close())
+
+
+@pytest.mark.parametrize(("limit", "expected_limit", "thinking_tokens"), [
+    (None, 10048, 8000),
+    (512, 512, None),
+    (2048, 2048, 1024),
+    (16000, 16000, 8000),
+])
+def test_claude_manual_thinking_respects_output_limit(limit, expected_limit, thinking_tokens):
+    options = {} if limit is None else {"max_output_tokens": limit}
+    profile = Profile("test", "anthropic", "claude-sonnet-4-6", options=options)
+    model = langchain_models.build_chat_model(profile, environ={profile.key_env: "synthetic-key"})
+    payload = model._get_request_payload([HumanMessage(content="fixture")])
+    assert payload["max_tokens"] == expected_limit
+    if thinking_tokens is None:
+        assert "thinking" not in payload
+    else:
+        assert payload["thinking"] == {"type": "enabled", "budget_tokens": thinking_tokens}
+
+
+def test_claude_explicit_manual_thinking_rejects_an_impossible_output_limit():
+    profile = Profile("test", "anthropic", "claude-sonnet-4-6",
+                      options={"max_output_tokens": 1024, "thinking_budget_tokens": 8000})
+    with pytest.raises(ConfigurationError, match="manual thinking requires a maximum output limit"):
+        langchain_models.build_chat_model(profile, environ={profile.key_env: "synthetic-key"})
 
 
 def test_claude_effort_uses_adaptive_messages_and_default_omits_effort():

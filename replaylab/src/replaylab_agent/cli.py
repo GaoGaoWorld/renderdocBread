@@ -501,6 +501,7 @@ def _print_presets(as_json: bool) -> int:
             "auth": item.auth,
             "authenticationUi": item.authentication_ui,
             "supportsModelDiscovery": item.supports_model_discovery,
+            "supportsMaxOutputTokens": item.supports_max_output_tokens,
             "supportsManagedLogin": item.subscription_login_mode != "none",
             "subscriptionLoginMode": item.subscription_login_mode,
             "interactiveTerminalRequired": item.subscription_login_mode == "terminal",
