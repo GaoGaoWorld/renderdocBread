@@ -172,8 +172,9 @@ def build_chat_model(
         module = _load("langchain_anthropic", profile)
         kwargs = _common_kwargs(profile, max_retries)
         kwargs.update({"model": model_name, "api_key": api_key, "base_url": endpoint})
-        if _max_output_tokens(profile):
-            kwargs["max_tokens"] = _max_output_tokens(profile)
+        output_limit = _max_output_tokens(profile)
+        if output_limit:
+            kwargs["max_tokens"] = output_limit
         # The stock Anthropic preset thinks by default; a custom Anthropic-protocol
         # profile (a proxy, Bedrock-style gateway) thinks when asked, by the same
         # switches the Responses branch honours.
@@ -191,13 +192,21 @@ def build_chat_model(
                 kwargs.pop("temperature", None)
         elif budget > 0 and (thinking_requested or profile.preset == "anthropic"):
             thinking_tokens = max(1024, budget)
+            if output_limit and provider.supports_max_output_tokens:
+                # Manual thinking requires at least 1024 tokens and must leave
+                # room for the answer. Keep the explicit output ceiling.
+                if output_limit <= 1024:
+                    if thinking_requested or reasoning_effort:
+                        raise ConfigurationError(
+                            "Claude manual thinking requires a maximum output limit above 1024 tokens."
+                        )
+                    return module.ChatAnthropic(**kwargs)
+                thinking_tokens = min(thinking_tokens, max(1024, output_limit - 2048))
+            else:
+                floor = max(4096, thinking_tokens + 2048)
+                kwargs["max_tokens"] = max(int(kwargs.get("max_tokens") or 0), floor)
             kwargs["thinking"] = {"type": "enabled", "budget_tokens": thinking_tokens}
             kwargs.pop("temperature", None)  # Anthropic refuses temperature with thinking
-            # Anthropic requires max_tokens > budget_tokens. A user-set max_output_tokens
-            # below the budget used to survive `setdefault` untouched, and every request
-            # was then rejected; raise it to the floor instead of leaving it.
-            floor = max(4096, thinking_tokens + 2048)
-            kwargs["max_tokens"] = max(int(kwargs.get("max_tokens") or 0), floor)
         return module.ChatAnthropic(**kwargs)
 
     if protocol == "google-genai":
@@ -206,10 +215,8 @@ def build_chat_model(
         # wizard. Silently ignoring it here would send their gateway's key to Google
         # instead -- a credential to a provider they did not choose. Refuse before
         # anything else, so the message is this one and not "install a package".
-        # `base_url`, not `endpoint`: the latter resolves to the preset's own default
-        # (https://generativelanguage.googleapis.com), so testing it would refuse
-        # every stock Gemini profile. Only a user override is a problem here.
-        if profile.base_url.strip():
+        # The desktop saves the default URL explicitly. Allow that same endpoint.
+        if profile.endpoint != provider.base_url.rstrip("/"):
             raise ConfigurationError(
                 "profile '%s' sets a base URL, which the Gemini protocol does not "
                 "send: the request would go to Google with this key. Use the "

@@ -66,7 +66,8 @@ def native_reasoning_efforts(profile: Profile, model: str) -> tuple[str, ...]:
         return _OPENAI_EFFORTS.get(name, ())
     if endpoint.scheme == "https" and endpoint.hostname == "api.anthropic.com" and profile.provider.protocol == "anthropic-messages":
         return _CLAUDE_EFFORTS.get(name, ())
-    if profile.provider.protocol == "google-genai" and not profile.base_url:
+    if (profile.provider.protocol == "google-genai"
+            and profile.endpoint == profile.provider.base_url.rstrip("/")):
         return _GEMINI_EFFORTS.get(name.removeprefix("models/"), ())
     return ()
 
