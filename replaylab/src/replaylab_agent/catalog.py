@@ -375,6 +375,57 @@ PRESETS: tuple[ProviderPreset, ...] = (
         ),
     ),
     ProviderPreset(
+        "antigravity-acp",
+        "Antigravity CLI (ACP)",
+        "agent",
+        "acp",
+        command=("agy", "acp", "--process-per-session"),
+        auth="managed",
+        declared_capabilities=frozenset({"chat", "tools", "approvals"}),
+        subscription_login=("agy", "acp", "--login"),
+        subscription_login_mode="terminal",
+        subscription_instruction=(
+            "Complete Google sign-in in the Antigravity CLI terminal (`agy acp --login`), "
+            "then exit the terminal after authentication succeeds."
+        ),
+        note=(
+            "Connects Google Antigravity CLI via the official `agy acp` Agent Client Protocol "
+            "server. Model choices are imported when exposed by the ACP session; otherwise leave "
+            "the model blank for Antigravity's default. Note: Antigravity Desktop alone does not "
+            "install `agy`; install the Antigravity CLI first."
+        ),
+        install_hint=(
+            "Antigravity CLI (`agy`) was not found. Install it in PowerShell with "
+            "`irm https://antigravity.google/cli/install.ps1 | iex`, then restart BreadUltra. "
+            "Official guide: https://antigravity.google/docs/getting-started"
+        ),
+    ),
+    ProviderPreset(
+        "deepseek-harness-acp",
+        "DeepSeek Harness (ACP)",
+        "agent",
+        "acp",
+        command=("dsh", "--profile", "acp"),
+        auth="managed",
+        declared_capabilities=frozenset({"chat", "tools", "approvals"}),
+        subscription_login=("dsh", "--profile", "web", "--host", "127.0.0.1", "--port", "0"),
+        subscription_login_mode="captured",
+        subscription_instruction=(
+            "Complete DeepSeek sign-in or save an API key in the browser. "
+            "Bread AI will test the connection automatically."
+        ),
+        note=(
+            "Uses the official DeepSeek Harness ACP profile. Configure access in the DeepSeek "
+            "Harness web page opened by the connection wizard. Bread AI uses the models and "
+            "thinking levels advertised by the ACP session."
+        ),
+        install_hint=(
+            "DeepSeek Harness with ACP support was not found. Install Node.js 24.9 or newer, "
+            "then run npm install -g @deepseek-ai/dsh and restart Bread AI. Official guide: "
+            "https://github.com/deepseek-ai/deepseek-harness"
+        ),
+    ),
+    ProviderPreset(
         "qwen-acp",
         "Qwen Code / Coding Plan (ACP)",
         "agent",

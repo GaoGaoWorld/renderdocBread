@@ -48,6 +48,7 @@ from .connectors.acp import (
     _replaylab_tool_for_permission,
     _stop_reason,
     _select_acp_model,
+    _select_acp_reasoning_effort,
     _user_mcp_server_for_permission,
     _validate_scoped_permission_request,
     _wait_for,
@@ -118,6 +119,7 @@ class ACPMainAgentSession:
     stderr_path: Path | None = None
     # Vendor-specific ``session/new`` ``_meta``.
     session_meta: Mapping[str, Any] | None = None
+    reasoning_effort: str = ""
     mcp_transport: str = field(default="", init=False)
     _sdk: Any = field(default=None, init=False, repr=False)
     _stack: contextlib.AsyncExitStack | None = field(default=None, init=False, repr=False)
@@ -297,7 +299,7 @@ class ACPMainAgentSession:
             if not session_id:
                 raise ConnectorError("ACP session/new returned no session id")
             self._session_id = state.session_id = session_id
-            if self.model:
+            if self.model or self.reasoning_effort or self.provider_id == "deepseek-harness-acp":
                 await self._select_model(connection, session, session_id, self.model)
         except FileNotFoundError as exc:
             try:
@@ -436,10 +438,21 @@ class ACPMainAgentSession:
                 handle.close()
 
     async def _select_model(self, connection: Any, session: Any, session_id: str, model: str) -> None:
+        selected_config = session
+
+        def update_config(changed: Any) -> None:
+            nonlocal selected_config
+            selected_config = changed
+
         await _select_acp_model(
             connection, session, session_id, model,
             timeout=self.timeout, provider_id=self.provider_id, env=self.env,
+            config_changed=update_config,
         )
+        if self.reasoning_effort:
+            await _select_acp_reasoning_effort(
+                connection, selected_config, session_id, self.reasoning_effort, timeout=self.timeout
+            )
 
     # ---------------------------------------------------------------- prompt
     async def compact_context(self) -> bool:
@@ -624,8 +637,12 @@ def _main_agent_client(
                 return await super().request_permission(session_id, tool_call, options)
             state.permission_ids.discard(str(_field(tool_call, "tool_call_id", "toolCallId") or "").strip())
             if (
-                _replaylab_tool_for_permission(tool_call, allowed_tools) is not None
-                or _user_mcp_server_for_permission(tool_call, user_mcp_servers) is not None
+                _replaylab_tool_for_permission(
+                    tool_call, allowed_tools, provider_id=state.provider_id
+                ) is not None
+                or _user_mcp_server_for_permission(
+                    tool_call, user_mcp_servers, provider_id=state.provider_id
+                ) is not None
                 or _owned_file_permission(tool_call, native_workspace)
             ):
                 for wanted in ("allow_once", "allow_always"):

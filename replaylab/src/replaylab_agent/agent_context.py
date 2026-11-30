@@ -34,6 +34,7 @@ class ProviderContext:
     task_id: str = ""
     conversation_id: str = ""
     inherit_desktop_capabilities: bool = False
+    reasoning_effort: str = ""
 
     @property
     def protocol(self) -> str:

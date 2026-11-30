@@ -311,6 +311,10 @@ def runtime_argv(
     """Apply launch-only vendor controls which ACP ``session/new`` cannot carry."""
 
     result = list(argv)
+    if profile.preset == "antigravity-acp":
+        result.append("--disable-telemetry")
+        if not inherit_desktop_capabilities:
+            result.append("--include-default-customizations=false")
     if inherit_desktop_capabilities:
         # The shipped CodeBuddy preset contains a Bread-imposed empty tool
         # allow-list. Remove that exact restriction, not user-provided options.
@@ -403,6 +407,10 @@ def describe(profile: Profile) -> str:
         return "cursor: .cursor/cli.json permissions"
     if preset == "codebuddy-acp":
         return "codebuddy: --tools \"\" with the Bread compatibility tool id mcp__Bread on the command line"
+    if preset == "antigravity-acp":
+        return "antigravity: session worker, scoped MCP tools, default customizations disabled in capture mode"
+    if preset == "deepseek-harness-acp":
+        return "deepseek-harness: official ACP profile and scoped MCP tools"
     return "no vendor switch known; client-side denial layer only"
 
 

@@ -32,6 +32,7 @@
 #include <QHash>
 #include <QImage>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QMap>
 #include <QPair>
 #include <QPointer>
@@ -167,6 +168,7 @@ private:
     // changes the composer pickers without changing an already running AgentHost process.
     QString profileId;
     QString modelId;
+    QJsonObject reasoningEfforts;    // Connection ID -> model ID -> explicit effort.
     qint64 createdMs = 0;
     qint64 updatedMs = 0;
     int omittedMessageCount = 0;
@@ -182,10 +184,10 @@ private:
     QString taskId;
     QString messageId;
     QString conversationId;
-    // Freeze the conversation-owned provider selection at submit time so later picker changes
-    // cannot rebind queued work to another provider or model.
+    // Freeze the conversation-owned model settings at submit time.
     QString profileId;
     QString modelId;
+    QString reasoningEffort;
     QString prompt;
     QString effectivePrompt;
     QString skill;
@@ -328,6 +330,8 @@ private:
   void refreshProfiles(QObject *completionOwner = NULL,
                        const std::function<void()> &completion = std::function<void()>());
   void refreshModelCombo();
+  void refreshReasoningEffortCombo();
+  void selectReasoningEffort(int index);
   bool repairConversationConnectionSelections();
   void syncConnectionSelectionFromConversation();
   void selectProfile(int index);
@@ -447,6 +451,7 @@ private:
   AIPendingChatView *m_PendingChats = NULL;
   QComboBox *m_ProfileCombo = NULL;
   QComboBox *m_ModelCombo = NULL;
+  QComboBox *m_ReasoningEffortCombo = NULL;
   AIConversationView *m_Transcript = NULL;
   QFrame *m_ClarificationPanel = NULL;
   QLabel *m_ClarificationQuestion = NULL;
@@ -516,6 +521,8 @@ private:
   QHash<QString, QString> m_ProfileKeyEnvs;
   QHash<QString, QStringList> m_ProfileModels;
   QHash<QString, QString> m_ProfileDefaultModels;
+  QHash<QString, QHash<QString, QStringList>> m_ModelReasoningEfforts;
+  bool m_ReasoningEffortProbeRunning = false;
   QHash<QString, QStringList> m_ProfileRunInputSchemas;
   QJsonArray m_ProfileRows;
   // Settings pages can outlive this panel. Keep every configuration command registered with the

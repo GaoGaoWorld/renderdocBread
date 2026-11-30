@@ -1059,6 +1059,7 @@ struct SubscriptionProcessState
   QByteArray tail;
   qint64 outputBytes = 0;
   QStringList discoveredModels;
+  QJsonValue modelReasoningEfforts;
   QString operation;
   QString presetId;
   QString failureDetail;
@@ -3162,6 +3163,11 @@ static const ProviderCatalogTranslation providerCatalogTranslations[] = {
      QT_TRANSLATE_NOOP3("AIAssistant", "Cursor CLI (ACP)", "provider.cursor-acp.title")},
     {"gemini-acp", "title",
      QT_TRANSLATE_NOOP3("AIAssistant", "Gemini CLI (ACP)", "provider.gemini-acp.title")},
+    {"antigravity-acp", "title",
+     QT_TRANSLATE_NOOP3("AIAssistant", "Antigravity CLI (ACP)", "provider.antigravity-acp.title")},
+    {"deepseek-harness-acp", "title",
+     QT_TRANSLATE_NOOP3("AIAssistant", "DeepSeek Harness (ACP)",
+                        "provider.deepseek-harness-acp.title")},
     {"qwen-acp", "title",
      QT_TRANSLATE_NOOP3("AIAssistant", "Qwen Code / Coding Plan (ACP)", "provider.qwen-acp.title")},
     {"kimi-acp", "title",
@@ -3233,6 +3239,21 @@ static const ProviderCatalogTranslation providerCatalogTranslations[] = {
          "choices are used only when the ACP session exposes them; otherwise use the provider "
          "default or enter an exact model supported by your installed CLI.",
          "provider.gemini-acp.note")},
+    {"antigravity-acp", "note",
+     QT_TRANSLATE_NOOP3(
+         "AIAssistant",
+         "Connects Google Antigravity CLI via the official `agy acp` Agent Client Protocol "
+         "server. Model choices are imported when exposed by the ACP session; otherwise leave "
+         "the model blank for Antigravity's default. Note: Antigravity Desktop alone does not "
+         "install `agy`; install the Antigravity CLI first.",
+         "provider.antigravity-acp.note")},
+    {"deepseek-harness-acp", "note",
+     QT_TRANSLATE_NOOP3(
+         "AIAssistant",
+         "Uses the official DeepSeek Harness ACP profile. Configure access in the DeepSeek "
+         "Harness web page opened by the connection wizard. Bread AI uses the models and "
+         "thinking levels advertised by the ACP session.",
+         "provider.deepseek-harness-acp.note")},
     {"qwen-acp", "note",
      QT_TRANSLATE_NOOP3(
          "AIAssistant",
@@ -3281,6 +3302,20 @@ static const ProviderCatalogTranslation providerCatalogTranslations[] = {
          "restart qrenderdoc. Official guide: https://github.com/google-gemini/gemini-cli/blob/"
          "main/docs/get-started/installation.mdx",
          "provider.gemini-acp.install_hint")},
+    {"antigravity-acp", "install_hint",
+     QT_TRANSLATE_NOOP3(
+         "AIAssistant",
+         "Antigravity CLI (`agy`) was not found. Install it in PowerShell with "
+         "`irm https://antigravity.google/cli/install.ps1 | iex`, then restart BreadUltra. "
+         "Official guide: https://antigravity.google/docs/getting-started",
+         "provider.antigravity-acp.install_hint")},
+    {"deepseek-harness-acp", "install_hint",
+     QT_TRANSLATE_NOOP3(
+         "AIAssistant",
+         "DeepSeek Harness with ACP support was not found. Install Node.js 24.9 or newer, then "
+         "run npm install -g @deepseek-ai/dsh and restart Bread AI. Official guide: "
+         "https://github.com/deepseek-ai/deepseek-harness",
+         "provider.deepseek-harness-acp.install_hint")},
     {"qwen-acp", "install_hint",
      QT_TRANSLATE_NOOP3(
          "AIAssistant",
@@ -3311,6 +3346,17 @@ static const ProviderCatalogTranslation providerCatalogTranslations[] = {
          "Choose Sign in with Google in the Gemini terminal, complete the browser flow, then "
          "exit the terminal after authentication succeeds.",
          "provider.gemini-acp.subscription_instruction")},
+    {"antigravity-acp", "subscription_instruction",
+     QT_TRANSLATE_NOOP3(
+         "AIAssistant",
+         "Complete Google sign-in in the Antigravity CLI terminal (`agy acp --login`), "
+         "then exit the terminal after authentication succeeds.",
+         "provider.antigravity-acp.subscription_instruction")},
+    {"deepseek-harness-acp", "subscription_instruction",
+     QT_TRANSLATE_NOOP3("AIAssistant",
+                        "Complete DeepSeek sign-in or save an API key in the browser. "
+                        "Bread AI will test the connection automatically.",
+                        "provider.deepseek-harness-acp.subscription_instruction")},
     {"qwen-acp", "subscription_instruction",
      QT_TRANSLATE_NOOP3(
          "AIAssistant",
@@ -3411,6 +3457,14 @@ static const ProviderRuntimeTranslation providerRuntimeTranslations[] = {
     {"subscription.cli-missing",
      QT_TRANSLATE_NOOP3("AIAssistant", "Required provider CLI was not found: %1\n%2",
                         "subscription.cli-missing")},
+    {"subscription.deepseek-harness-setup-required",
+     QT_TRANSLATE_NOOP3("AIAssistant",
+                        "Configure DeepSeek access in the connection wizard before testing.",
+                        "subscription.deepseek-harness-setup-required")},
+    {"subscription.deepseek-harness-account-models-unavailable",
+     QT_TRANSLATE_NOOP3("AIAssistant",
+                        "DeepSeek signed in, but Harness did not return any account models.",
+                        "subscription.deepseek-harness-account-models-unavailable")},
     {"subscription.waiting-for-containment",
      QT_TRANSLATE_NOOP3(
          "AIAssistant", "Waiting for qrenderdoc process containment before starting the provider.",
@@ -3665,11 +3719,10 @@ QString localizeProviderRuntimeText(const QString &presetId, const QString &sour
 QString localizeProviderRuntimeMessage(const QString &presetId, const QString &messageId,
                                        const QJsonArray &arguments, const QString &fallback)
 {
-  // The terminal login event deliberately carries provider-specific instructions such as
-  // Gemini's browser choice or Qwen's /auth and /doctor steps. Prefer that exact reviewed catalog
-  // source over the generic stable event text, without translating unknown backend prose.
+  // Provider-specific login messages use the reviewed catalog instructions when they match.
   // i18n-ignore: stable ReplayLab runtime-message protocol ID.
-  if(messageId == QLatin1String("subscription.terminal-opened"))
+  if(messageId == QLatin1String("subscription.terminal-opened") ||
+     messageId == QLatin1String("subscription.deepseek-harness-web-waiting"))
   {
     bool matched = false;
     const QString instruction = localizeProviderCatalogText(
@@ -3726,6 +3779,23 @@ QString connectionDisplayName(const QJsonObject &row)
 {
   const QString title = row.value(lit("title")).toString().trimmed();
   return title.isEmpty() ? row.value(lit("id")).toString() : title;
+}
+
+QString connectionModelDisplayName(const QString &preset, const QString &model)
+{
+  // i18n-ignore: DeepSeek Harness preset and ACP route identifiers.
+  if(preset != QLatin1String("deepseek-harness-acp") || !model.startsWith(QLatin1Char('[')))
+    return model;
+  const QJsonArray route = QJsonDocument::fromJson(model.toUtf8()).array();
+  if(route.size() != 2 || !route.at(0).isString() || route.at(1).toString().isEmpty())
+    return model;
+  QString provider = route.at(0).toString();
+  // i18n-ignore: DeepSeek Harness ACP route identifiers.
+  if(provider == QLatin1String("deepseek-account"))
+    provider = QCoreApplication::translate("AIAssistant", "DeepSeek account");
+  else if(provider == QLatin1String("deepseek-official"))
+    provider = QCoreApplication::translate("AIAssistant", "DeepSeek API key");
+  return QCoreApplication::translate("AIAssistant", "%1 (%2)").arg(route.at(1).toString(), provider);
 }
 
 bool supportedQRenderDocConnection(const QJsonObject &object)
@@ -4311,6 +4381,10 @@ AIAssistant::AIAssistant(CaptureContext &ctx, QWidget *parent) : QFrame(parent),
   m_ModelCombo->setToolTip(tr("Model used for this request"));
   m_ModelCombo->setMinimumContentsLength(12);
   m_ModelCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  m_ReasoningEffortCombo = new QComboBox(this);
+  m_ReasoningEffortCombo->setAccessibleName(tr("Reasoning effort"));
+  m_ReasoningEffortCombo->setToolTip(tr("Reasoning effort for the selected model"));
+  m_ReasoningEffortCombo->hide();
   m_QueueStatus = new QLabel(this);
   m_QueueStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
   m_AddAttachment = new QPushButton(composer);
@@ -4362,6 +4436,7 @@ AIAssistant::AIAssistant(CaptureContext &ctx, QWidget *parent) : QFrame(parent),
   sendRow->addStretch(1);
   sendRow->addWidget(m_ProfileCombo, 0, Qt::AlignBottom);
   sendRow->addWidget(m_ModelCombo, 0, Qt::AlignBottom);
+  sendRow->addWidget(m_ReasoningEffortCombo, 0, Qt::AlignBottom);
   sendRow->addWidget(m_Cancel, 0, Qt::AlignBottom);
   sendRow->addWidget(m_Send, 0, Qt::AlignBottom);
   composerLayout->addLayout(sendRow);
@@ -4381,6 +4456,8 @@ AIAssistant::AIAssistant(CaptureContext &ctx, QWidget *parent) : QFrame(parent),
           this, [this](int index) { selectProfile(index); });
   connect(m_ModelCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
           this, [this](int index) { selectModel(index); });
+  connect(m_ReasoningEffortCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          [this](int index) { selectReasoningEffort(index); });
   connect(explain, &QPushButton::clicked, this, [this]() {
     if(!m_Ctx.IsCaptureLoaded())
     {
@@ -7719,6 +7796,8 @@ QJsonObject AIAssistant::conversationToJSON(const ConversationThread &thread,
   object[lit("profileId")] = thread.profileId;
   // i18n-ignore: Stable AI connection/model identifiers in the local conversation store.
   object[lit("modelId")] = thread.modelId;
+  if(!thread.reasoningEfforts.isEmpty())
+    object[QStringLiteral("reasoningEfforts")] = thread.reasoningEfforts;
   object[lit("createdUnixMs")] = QString::number(thread.createdMs);
   object[lit("updatedUnixMs")] = QString::number(thread.updatedMs);
   object[lit("pinned")] = thread.pinned;
@@ -7855,6 +7934,7 @@ bool AIAssistant::conversationFromJSON(const QJsonObject &object, ConversationTh
   thread.profileId = object.value(lit("profileId")).toString();
   // i18n-ignore: Stable AI connection/model identifiers in the local conversation store.
   thread.modelId = object.value(lit("modelId")).toString();
+  thread.reasoningEfforts = object.value(QStringLiteral("reasoningEfforts")).toObject();
   thread.createdMs = object.value(lit("createdUnixMs")).toString().toLongLong();
   thread.updatedMs = object.value(lit("updatedUnixMs")).toString().toLongLong();
   // i18n-ignore: Persisted conversation bounded-history lineage field.
@@ -9114,6 +9194,7 @@ void AIAssistant::refreshProfiles(QObject *completionOwner,
         m_ProfileKeyEnvs.clear();
         m_ProfileModels.clear();
         m_ProfileDefaultModels.clear();
+        m_ModelReasoningEfforts.clear();
         m_ProfileRunInputSchemas.clear();
         m_ProfileRows = QJsonArray();
 
@@ -9147,6 +9228,15 @@ void AIAssistant::refreshProfiles(QObject *completionOwner,
               enabledModels << defaultModel;
             m_ProfileModels[id] = enabledModels;
             m_ProfileDefaultModels[id] = defaultModel;
+            const QJsonObject modelEfforts =
+                row.value(QStringLiteral("modelReasoningEfforts")).toObject();
+            for(auto model = modelEfforts.constBegin(); model != modelEfforts.constEnd(); ++model)
+            {
+              QStringList efforts;
+              for(const QJsonValue &effort : model.value().toArray())
+                efforts << effort.toString();
+              m_ModelReasoningEfforts[id][model.key()] = efforts;
+            }
             QStringList runInputSchemas;
             for(const QJsonValue &schemaValue :
                 row.value(lit("runInputSchemas")).toArray())    // i18n-ignore: AgentHost JSON field name
@@ -9161,6 +9251,9 @@ void AIAssistant::refreshProfiles(QObject *completionOwner,
             m_ProfileCombo->addItem(label, id);
             m_ProfileCombo->setItemData(m_ProfileCombo->count() - 1, keyEnvironment,
                                         Qt::UserRole + 1);
+            m_ProfileCombo->setItemData(m_ProfileCombo->count() - 1,
+                                        row.value(QStringLiteral("preset")).toString(),
+                                        Qt::UserRole + 2);
             if(id == previousProfile)
               previousIndex = m_ProfileCombo->count() - 1;
             if(row.value(lit("active")).toBool())
@@ -9213,13 +9306,15 @@ void AIAssistant::refreshModelCombo()
   QSignalBlocker blocker(m_ModelCombo);
   m_ModelCombo->clear();
   const QStringList models = m_ProfileModels.value(m_ActiveProfile);
+  const QString preset = m_ProfileCombo->currentData(Qt::UserRole + 2).toString();
   for(const QString &model : models)
-    m_ModelCombo->addItem(model, model);
+    m_ModelCombo->addItem(connectionModelDisplayName(preset, model), model);
   if(m_ModelCombo->count() == 0)
   {
     m_ModelCombo->addItem(tr("Provider default"), QString());
     m_ModelCombo->setEnabled(false);
     m_ActiveModel.clear();
+    refreshReasoningEffortCombo();
     return;
   }
   m_ModelCombo->setEnabled(true);
@@ -9230,6 +9325,118 @@ void AIAssistant::refreshModelCombo()
     index = 0;
   m_ModelCombo->setCurrentIndex(index);
   m_ActiveModel = m_ModelCombo->currentData().toString();
+  refreshReasoningEffortCombo();
+}
+
+void AIAssistant::refreshReasoningEffortCombo()
+{
+  const QSignalBlocker blocker(m_ReasoningEffortCombo);
+  m_ReasoningEffortCombo->clear();
+  m_ReasoningEffortCombo->hide();
+  const ConversationThread *thread = conversation();
+  const QString profile = m_ActiveProfile;
+  const QString model = m_ActiveModel;
+  if(!thread || profile.isEmpty() || m_ProfileComboLoading || m_ShuttingDown)
+    return;
+
+  const auto connection = m_ModelReasoningEfforts.constFind(profile);
+  if(connection != m_ModelReasoningEfforts.cend() && connection->contains(model))
+  {
+    const QStringList efforts = connection->value(model);
+    if(efforts.isEmpty())
+      return;
+
+    // The first column is the vendor's wire value.
+    static const struct
+    {
+      const char *id;
+      const char *source;
+    } labels[] = {
+        {"none", QT_TRANSLATE_NOOP("AIAssistant", "Off")},
+        {"off", QT_TRANSLATE_NOOP("AIAssistant", "Off")},
+        {"auto", QT_TRANSLATE_NOOP("AIAssistant", "Automatic")},
+        {"adaptive", QT_TRANSLATE_NOOP("AIAssistant", "Adaptive")},
+        {"minimal", QT_TRANSLATE_NOOP("AIAssistant", "Minimal")},
+        {"low", QT_TRANSLATE_NOOP("AIAssistant", "Low")},
+        {"medium", QT_TRANSLATE_NOOP("AIAssistant", "Medium")},
+        {"high", QT_TRANSLATE_NOOP("AIAssistant", "High")},
+        {"xhigh", QT_TRANSLATE_NOOP("AIAssistant", "Extra high")},
+        {"ultra", QT_TRANSLATE_NOOP("AIAssistant", "Ultra")},
+        {"max", QT_TRANSLATE_NOOP("AIAssistant", "Maximum")},
+    };
+    m_ReasoningEffortCombo->addItem(tr("Thinking: %1").arg(tr("Provider default")), QString());
+    for(const QString &effort : efforts)
+    {
+      // Unknown vendor IDs remain selectable as identifiers, just like model IDs.
+      QString label = effort;
+      for(const auto &entry : labels)
+        if(effort == QLatin1String(entry.id))
+        {
+          label = QCoreApplication::translate("AIAssistant", entry.source);
+          break;
+        }
+      m_ReasoningEffortCombo->addItem(tr("Thinking: %1").arg(label), effort);
+    }
+    const QString saved = thread->reasoningEfforts.value(profile).toObject().value(model).toString();
+    m_ReasoningEffortCombo->setCurrentIndex(qMax(0, m_ReasoningEffortCombo->findData(saved)));
+    m_ReasoningEffortCombo->show();
+    return;
+  }
+
+  if(m_ReasoningEffortProbeRunning)
+    return;
+  m_ReasoningEffortProbeRunning = true;
+  const quint64 generation = m_ProfileRefreshGeneration;
+  QStringList arguments = {QStringLiteral("profile"), QStringLiteral("reasoning-efforts"),
+                           QStringLiteral("--profile"), profile, QStringLiteral("--json")};
+  if(!model.isEmpty())
+    arguments << QStringLiteral("--model") << model;
+  runCLIAsync(
+      arguments, QByteArray(), 25000, this,
+      [this, profile, model, generation](int exitCode, const QByteArray &output, const QString &,
+                                         bool unavailable) {
+        m_ReasoningEffortProbeRunning = false;
+        const bool currentGeneration = generation == m_ProfileRefreshGeneration;
+        const QJsonObject result = QJsonDocument::fromJson(output).object();
+        const QJsonValue values = result.value(QStringLiteral("efforts"));
+        const bool valid = !unavailable && exitCode == 0 && values.isArray() &&
+                           result.value(QStringLiteral("profile")).toString() == profile;
+        if(currentGeneration && valid)
+        {
+          QStringList efforts;
+          for(const QJsonValue &value : values.toArray())
+          {
+            const QString effort = value.toString();
+            if(!effort.isEmpty() && effort.size() <= 128 && !efforts.contains(effort))
+              efforts << effort;
+            if(efforts.size() >= 32)
+              break;
+          }
+          m_ModelReasoningEfforts[profile][model] = efforts;
+        }
+        if(valid || !currentGeneration || profile != m_ActiveProfile || model != m_ActiveModel)
+          refreshReasoningEffortCombo();
+      },
+      profile);
+}
+
+void AIAssistant::selectReasoningEffort(int index)
+{
+  ConversationThread *thread = conversation();
+  if(!thread || index < 0 || m_ProfileComboLoading)
+    return;
+  QJsonObject selected = thread->reasoningEfforts.value(m_ActiveProfile).toObject();
+  const QString effort = m_ReasoningEffortCombo->itemData(index).toString();
+  if(effort.isEmpty())
+    selected.remove(m_ActiveModel);
+  else
+    selected[m_ActiveModel] = effort;
+  if(selected.isEmpty())
+    thread->reasoningEfforts.remove(m_ActiveProfile);
+  else
+    thread->reasoningEfforts[m_ActiveProfile] = selected;
+  thread->updatedMs = QDateTime::currentMSecsSinceEpoch();
+  scheduleConversationSave();
 }
 
 bool AIAssistant::repairConversationConnectionSelections()
@@ -9352,7 +9559,8 @@ void AIAssistant::selectModel(int index)
     thread->updatedMs = QDateTime::currentMSecsSinceEpoch();
   }
   appendSystem(model.isEmpty() ? tr("Using the provider's default model.")
-                               : tr("Model for new tasks: %1").arg(model));
+                               : tr("Model for new tasks: %1").arg(m_ModelCombo->itemText(index)));
+  refreshReasoningEffortCombo();
   scheduleConversationSave();
   refreshConnectionStatus();
 }
@@ -9477,7 +9685,12 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
     }
     const QJsonObject row = profileById(connections->currentItem()->data(Qt::UserRole).toString());
     const bool api = row.value(lit("kind")).toString() == lit("model");
-    const QStringList models = m_ProfileModels.value(row.value(lit("id")).toString());
+    const QString id = row.value(QStringLiteral("id")).toString();
+    const QString preset = row.value(QStringLiteral("preset")).toString();
+    const QString model = m_ProfileDefaultModels.value(id);
+    QStringList models = m_ProfileModels.value(id);
+    for(QString &enabled : models)
+      enabled = connectionModelDisplayName(preset, enabled);
     QString text =
         tr("<b>%1</b><br>Type: %2<br>Provider: %3<br>Endpoint: %4<br>"
            "Default model: %5<br>Enabled models: %6")
@@ -9487,9 +9700,8 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                  row.value(lit("endpoint")).toString().isEmpty()
                      ? tr("Managed by provider")
                      : row.value(lit("endpoint")).toString().toHtmlEscaped(),
-                 m_ProfileDefaultModels.value(row.value(lit("id")).toString()).isEmpty()
-                     ? tr("Provider default")
-                     : m_ProfileDefaultModels.value(row.value(lit("id")).toString()).toHtmlEscaped(),    // i18n-ignore: stable ReplayLab profile-id JSON key
+                 model.isEmpty() ? tr("Provider default")
+                                 : connectionModelDisplayName(preset, model).toHtmlEscaped(),
                  models.isEmpty() ? tr("Provider default") : models.join(lit(", ")).toHtmlEscaped());
     if(row.value(lit("active")).toBool())
       text += tr("<br><b>Default connection</b>");
@@ -9548,6 +9760,10 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
         QString existingId = existing.value(lit("id")).toString();
         bool profileExists = editing;
         bool profileSavedDuringDialog = false;
+        QJsonValue fetchedModelEfforts;
+        QStringList savedAgentCommand;
+        for(const QJsonValue &arg : existing.value(QStringLiteral("command")).toArray())
+          savedAgentCommand << arg.toString();
 
         QDialog dialog(page);
         dialog.setWindowTitle(editing ? tr("Edit AI Connection") : tr("Add AI Connection"));
@@ -9735,6 +9951,44 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           // i18n-ignore: ReplayLab profile JSON field used only for identity comparison.
           return !editing || existing.value(lit("preset")).toString() == selectedPresetId();
         };
+        auto canFetchSavedAcpModels = [&]() {
+          if(!profileExists || !selectedProviderMatchesEditingProfile() || !trustACP->isChecked() ||
+             presetObject(selectedPresetId()).value(QStringLiteral("protocol")) !=
+                 QStringLiteral("acp"))
+            return false;
+          return agentCommand->toPlainText() == savedAgentCommand.join(QLatin1Char('\n'));
+        };
+        auto updateAgentFetchAvailability = [&]() {
+          if(mode->currentData().toString() != QStringLiteral("agent"))
+            return;
+          const QJsonObject preset = presetObject(selectedPresetId());
+          const QString protocol = preset.value(QStringLiteral("protocol")).toString();
+          fetchModels->setEnabled((protocol == QStringLiteral("codex-app-server") &&
+                                   profileExists && selectedProviderMatchesEditingProfile()) ||
+                                  canFetchSavedAcpModels() ||
+                                  (protocol == QStringLiteral("acp") &&
+                                   preset.value(QStringLiteral("supportsModelDiscovery")).toBool()));
+        };
+        auto appendModelEfforts = [&](QStringList &arguments) {
+          if(fetchedModelEfforts.isObject())
+          {
+            const QByteArray effortJson =
+                QJsonDocument(fetchedModelEfforts.toObject()).toJson(QJsonDocument::Compact);
+            arguments << QStringLiteral("--model-reasoning-efforts-json")
+                      << QString::fromUtf8(effortJson);
+          }
+        };
+        auto clearFetchedModelEfforts = [&]() { fetchedModelEfforts = QJsonValue(); };
+        connect(baseUrl, &QLineEdit::textChanged, &dialog, clearFetchedModelEfforts);
+        connect(apiKey, &QLineEdit::textChanged, &dialog, clearFetchedModelEfforts);
+        connect(azureVersion, &QLineEdit::textChanged, &dialog, clearFetchedModelEfforts);
+        connect(vertexProject, &QLineEdit::textChanged, &dialog, clearFetchedModelEfforts);
+        connect(vertexLocation, &QLineEdit::textChanged, &dialog, clearFetchedModelEfforts);
+        connect(agentCommand, &QPlainTextEdit::textChanged, &dialog, clearFetchedModelEfforts);
+        connect(agentCommand, &QPlainTextEdit::textChanged, &dialog, updateAgentFetchAvailability);
+        connect(trustACP, &QCheckBox::toggled, &dialog, updateAgentFetchAvailability);
+        connect(authFlow, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog,
+                clearFetchedModelEfforts);
         QString lastPresetId;
         bool hasStoredCredential = false;
         bool credentialStoreSupported = true;
@@ -9890,6 +10144,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
               !lastPresetId.isEmpty() && lastPresetId != currentPresetId;
           if(providerSelectionChanged)
           {
+            clearFetchedModelEfforts();
             // A late result for the old provider must never restore its credential or
             // authentication state after the user has selected a replacement.
             ++credentialStatusGeneration;
@@ -10027,17 +10282,9 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
               if(saveButton)
                 saveButton->setText(tr("Save and Connect"));
             }
-            // Codex enumerates models from a running, saved app-server. A preset that ships a
-            // curated static list (e.g. Claude Code, which has no model-list API) can be fetched
-            // immediately from just its preset id, so gate those on supportsModelDiscovery.
-            fetchModels->setEnabled(
-                (editing && savedProviderSelected &&
-                 // i18n-ignore: provider protocol identifier used only for control flow.
-                 protocol == lit("codex-app-server")) ||
-                // i18n-ignore: provider protocol identifier used only for control flow.
-                (protocol == lit("acp") &&
-                 // i18n-ignore: provider-catalog JSON field name used only for control flow.
-                 preset.value(lit("supportsModelDiscovery")).toBool()));
+            // Live Agent discovery uses the saved command. A curated list can also be fetched
+            // before saving the connection.
+            updateAgentFetchAvailability();
             modelHint->setText(
                 tr("Bread AI imports model choices exposed by the provider's ACP/app-server "
                    "handshake. If the Agent exposes no standard list, leave this empty to use "
@@ -10070,6 +10317,11 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                   tr("Custom ACP has no standardized login command. Bread AI will only test the "
                      "configured initialize/session handshake. This command is saved in the "
                      "profile, so never put a token or password in its arguments."));
+            else if(currentPresetId == QStringLiteral("deepseek-harness-acp"))
+              setDiagnosticStatus(authStatus, DiagnosticLevel::Info,
+                                  tr("Complete DeepSeek sign-in or save an API key in the browser. "
+                                     "Bread AI will test the connection automatically.",
+                                     "provider.deepseek-harness-acp.subscription_instruction"));
             else if(loginMode == lit("captured"))
               setDiagnosticStatus(
                   authStatus, DiagnosticLevel::Info,
@@ -10091,7 +10343,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           {
             QListWidgetItem *item = models->item(i);
             if(item->checkState() == Qt::Checked)
-              defaultModel->addItem(item->text(), item->text());
+              defaultModel->addItem(item->text(), item->data(Qt::UserRole));
           }
           int index = defaultModel->findData(previous);
           if(index < 0 && selectedProviderMatchesEditingProfile())
@@ -10107,14 +10359,16 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
             return;
           for(int i = 0; i < models->count(); ++i)
           {
-            if(models->item(i)->text() == trimmed)
+            if(models->item(i)->data(Qt::UserRole).toString() == trimmed)
             {
               if(enabled)
                 models->item(i)->setCheckState(Qt::Checked);
               return;
             }
           }
-          QListWidgetItem *item = new QListWidgetItem(trimmed, models);
+          QListWidgetItem *item =
+              new QListWidgetItem(connectionModelDisplayName(selectedPresetId(), trimmed), models);
+          item->setData(Qt::UserRole, trimmed);
           item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
           item->setCheckState(enabled ? Qt::Checked : Qt::Unchecked);
         };
@@ -10166,7 +10420,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           }
           QString modelToTest;
           if(models->currentItem())
-            modelToTest = models->currentItem()->text();
+            modelToTest = models->currentItem()->data(Qt::UserRole).toString();
           if(modelToTest.isEmpty())
             modelToTest = customModel->text().trimmed();
           if(modelToTest.isEmpty())
@@ -10218,16 +10472,28 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
               });
         });
 
+        std::function<void(const QString &, const QString &)> startSubscriptionOperation;
         connect(fetchModels, &QPushButton::clicked, &dialog, [&]() {
           if(dialogCommandRunning)
+            return;
+          if(canFetchSavedAcpModels())
+          {
+            startSubscriptionOperation(QStringLiteral("test"), QString());
+            return;
+          }
+          const QJsonObject preset = presetObject(selectedPresetId());
+          if(preset.value(QStringLiteral("protocol")) == QStringLiteral("acp") &&
+             !preset.value(QStringLiteral("supportsModelDiscovery")).toBool())
             return;
           // i18n-ignore: Fixed AgentHost CLI command identifiers; never shown to users.
           QStringList arguments = {lit("profile"), lit("discover-models")};
           QByteArray protectedInput;
           QString credentialProfile;
           const bool useSavedProfile =
-              profileExists && selectedProviderMatchesEditingProfile();
-          if(useSavedProfile && apiKey->text().isEmpty())
+              profileExists && selectedProviderMatchesEditingProfile() && apiKey->text().isEmpty() &&
+              (mode->currentData().toString() != QStringLiteral("model") ||
+               baseUrl->text().trimmed() == existing.value(QStringLiteral("endpoint")).toString());
+          if(useSavedProfile)
           {
             arguments << lit("--profile") << existingId;
             credentialProfile = existingId;
@@ -10256,20 +10522,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                                               const QString &modelError, bool) {
                 finishDialogCommand(controls);
                 const QJsonDocument result = QJsonDocument::fromJson(output);
-                const QJsonObject currentPreset = presetObject(selectedPresetId());
-                fetchModels->setEnabled(
-                    // i18n-ignore: provider kind identifier used only for control flow.
-                    mode->currentData().toString() == lit("model") ||
-                    (editing && selectedProviderMatchesEditingProfile() &&
-                     // i18n-ignore: provider protocol field and identifier used only for control flow.
-                     currentPreset.value(lit("protocol")).toString() ==
-                         // i18n-ignore: Fixed provider protocol identifier used only for control flow.
-                         lit("codex-app-server")) ||
-                    // A curated-list preset (e.g. Claude Code) can always be re-fetched.
-                    // i18n-ignore: provider protocol identifier used only for control flow.
-                    (currentPreset.value(lit("protocol")).toString() == lit("acp") &&
-                     // i18n-ignore: provider-catalog JSON field name used only for control flow.
-                     currentPreset.value(lit("supportsModelDiscovery")).toBool()));
+                fetchModels->setEnabled(true);
                 fetchModels->setText(tr("Fetch Models"));
                 if(modelExit != 0 || !result.isObject())
                 {
@@ -10295,16 +10548,21 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                 if(mode->currentData().toString() == lit("model") &&
                    !payload.value(lit("endpoint")).toString().isEmpty())
                   baseUrl->setText(payload.value(lit("endpoint")).toString());
+                fetchedModelEfforts = payload.value(QStringLiteral("modelReasoningEfforts"));
                 updateDefaultModels();
                 if(profileSavedDuringDialog && models->count() > 0)
                 {
                   const QString discoveredDefault = defaultModel->currentData().toString();
-                  QStringList modelArguments = {lit("profile"), lit("models"), existingId};
+                  QStringList modelArguments = {QStringLiteral("profile"), QStringLiteral("update"),
+                                                existingId};
                   for(int i = 0; i < models->count(); ++i)
                     if(models->item(i)->checkState() == Qt::Checked)
-                      modelArguments << lit("--allowed-model") << models->item(i)->text();
+                      modelArguments
+                          << lit("--allowed-model")    // i18n-ignore: AgentHost CLI option.
+                          << models->item(i)->data(Qt::UserRole).toString();
                   if(!discoveredDefault.isEmpty())
                     modelArguments << lit("--default-model") << discoveredDefault;
+                  appendModelEfforts(modelArguments);
                   modelArguments << lit("--json");
                   const DialogControlStates persistControls = beginDialogCommand(false, false);
                   runCLIAsync(
@@ -10459,7 +10717,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                   if(editing && selectedProviderMatchesEditingProfile())
                     updateAuthStatus();
                 });
-        auto startSubscriptionOperation = [&](const QString &operation, const QString &flow) {
+        startSubscriptionOperation = [&](const QString &operation, const QString &flow) {
           if(dialogCommandRunning || !profileExists || activeAuthOperation ||
              !connectionMutationAllowed(&dialog))
             return;
@@ -10628,6 +10886,12 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
               QJsonArray discovered = object.value(lit("models")).toArray();
               if(discovered.isEmpty())
                 discovered = data.value(lit("models")).toArray();
+              const QString effortField = QStringLiteral("modelReasoningEfforts");
+              const QJsonValue modelEfforts = object.value(effortField).isObject()
+                                                  ? object.value(effortField)
+                                                  : data.value(effortField);
+              if(modelEfforts.isObject())
+                state->modelReasoningEfforts = modelEfforts;
               if(!discovered.isEmpty())
               {
                 QStringList boundedModels;
@@ -10791,13 +11055,22 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                 }
                 else
                 {
+                  if(state->modelReasoningEfforts.isObject())
+                    fetchedModelEfforts = state->modelReasoningEfforts;
+                  const bool deepSeek = state->presetId == QStringLiteral("deepseek-harness-acp");
                   const auto finishSuccessfulOperation =
-                      [&, exposeSavedProfileClose](bool preserveModelPersistenceWarning) {
+                      [&, exposeSavedProfileClose, deepSeek](bool preserveModelPersistenceWarning) {
                         if(preserveModelPersistenceWarning)
                         {
                           // Do not let a delayed read-only status probe replace the actionable
                           // warning.
                           ++authStatusGeneration;
+                          connectSubscription->setText(tr("Test Connection"));
+                        }
+                        else if(deepSeek)
+                        {
+                          setDiagnosticStatus(authStatus, DiagnosticLevel::Success,
+                                              tr("Connected and authenticated"));
                           connectSubscription->setText(tr("Test Connection"));
                         }
                         else
@@ -10808,24 +11081,37 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                         // ACP model choices are imported from the session configOptions handshake
                         // when the Agent exposes them; manual entry remains available for Agents
                         // that do not.
-                        if(!profileSavedDuringDialog && fetchModels->isEnabled())
+                        if(!profileSavedDuringDialog && fetchModels->isEnabled() &&
+                           presetObject(selectedPresetId()).value(QStringLiteral("protocol")) ==
+                               QStringLiteral("codex-app-server"))
                           fetchModels->click();
                         exposeSavedProfileClose();
                       };
-                  if(profileSavedDuringDialog && !state->discoveredModels.isEmpty())
+                  if(profileSavedDuringDialog &&
+                     (!state->discoveredModels.isEmpty() || fetchedModelEfforts.isObject()))
                   {
+                    QStringList modelsToSave = state->discoveredModels;
+                    if(modelsToSave.isEmpty())
+                      for(int i = 0; i < models->count(); ++i)
+                        if(models->item(i)->checkState() == Qt::Checked)
+                          modelsToSave << models->item(i)->data(Qt::UserRole).toString();
                     QString selectedDefault = defaultModel->currentData().toString();
-                    if(!state->discoveredModels.contains(selectedDefault))
+                    if(!modelsToSave.contains(selectedDefault))
                     {
                       const QString existingDefault = m_ProfileDefaultModels.value(existingId);
-                      selectedDefault = state->discoveredModels.contains(existingDefault)
+                      selectedDefault = modelsToSave.contains(existingDefault)
                                             ? existingDefault
-                                            : state->discoveredModels.first();
+                                            : modelsToSave.value(0);
                     }
-                    QStringList modelArguments = {lit("profile"), lit("models"), existingId};
-                    for(const QString &model : state->discoveredModels)
+                    QStringList modelArguments = {QStringLiteral("profile"),
+                                                  QStringLiteral("update"), existingId};
+                    for(const QString &model : modelsToSave)
+                      // i18n-ignore: AgentHost CLI option.
                       modelArguments << lit("--allowed-model") << model;
-                    modelArguments << lit("--default-model") << selectedDefault << lit("--json");
+                    if(!selectedDefault.isEmpty())
+                      modelArguments << QStringLiteral("--default-model") << selectedDefault;
+                    appendModelEfforts(modelArguments);
+                    modelArguments << QStringLiteral("--json");
                     const DialogControlStates persistControls = beginDialogCommand();
                     runCLIAsync(
                         modelArguments, QByteArray(), 7000, &dialog,
@@ -11097,7 +11383,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           QStringList enabledModels;
           for(int i = 0; i < models->count(); ++i)
             if(models->item(i)->checkState() == Qt::Checked)
-              enabledModels << models->item(i)->text();
+              enabledModels << models->item(i)->data(Qt::UserRole).toString();
           const QString chosenDefault = defaultModel->currentData().toString();
           if(!chosenDefault.isEmpty() && !enabledModels.contains(chosenDefault))
             enabledModels << chosenDefault;
@@ -11200,6 +11486,9 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
             arguments << lit("--allowed-model") << model;
           if(!chosenDefault.isEmpty())
             arguments << lit("--default-model") << chosenDefault;
+          if(!fetchedModelEfforts.isObject() && !apiKey->text().isEmpty())
+            fetchedModelEfforts = QJsonObject();
+          appendModelEfforts(arguments);
           if(defaultConnection->isChecked())
             arguments << lit("--select");
           arguments << lit("--json");
@@ -11269,6 +11558,18 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                         m_ActiveProfile = id;
                         m_ActiveModel = chosenDefault;
                       }
+                      if(!profileExists &&
+                         mode->currentData().toString() == QStringLiteral("agent"))
+                      {
+                        existingId = id;
+                        profileExists = true;
+                        profileSavedDuringDialog = true;
+                        savedAgentCommand = agentCommand->toPlainText().split(QLatin1Char('\n'));
+                        updateProvider();
+                        startSubscriptionOperation(QStringLiteral("connect"),
+                                                   authFlow->currentData().toString());
+                        return;
+                      }
                       refreshPageProfiles(id);
                       refreshConnectionStatus();
                       dialog.accept();
@@ -11337,6 +11638,8 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           }
           closeKillOnCloseJob(closingOperation->job);
         }
+        if(profileSavedDuringDialog)
+          refreshPageProfiles(existingId);
       };
 
   connect(add, &QPushButton::clicked, page, [=]() {
@@ -13925,6 +14228,13 @@ void AIAssistant::startChat(const QString &prompt, bool includeConversation,
     return;
   const QString submittedProfile = submittedThread->profileId;
   const QString submittedModel = submittedThread->modelId;
+  const QJsonObject savedEfforts =
+      submittedThread->reasoningEfforts.value(submittedProfile).toObject();
+  QString submittedEffort = savedEfforts.value(submittedModel).toString();
+  const auto efforts = m_ModelReasoningEfforts.constFind(submittedProfile);
+  if(efforts != m_ModelReasoningEfforts.cend() && efforts->contains(submittedModel) &&
+     !efforts->value(submittedModel).contains(submittedEffort))
+    submittedEffort.clear();
   if(submittedProfile.isEmpty())
   {
     appendSystem(tr("Add or select an AI connection first."), true);
@@ -13991,6 +14301,7 @@ void AIAssistant::startChat(const QString &prompt, bool includeConversation,
   request.conversationId = conversationId;
   request.profileId = submittedProfile;
   request.modelId = submittedModel;
+  request.reasoningEffort = submittedEffort;
   request.prompt = prompt;
   request.effectivePrompt = prompt;
   // Only this message's explicit @skill mention pre-loads guidance. Otherwise
@@ -14276,6 +14587,8 @@ void AIAssistant::launchChat(PendingChat request)
   if(!request.modelId.isEmpty())
     // i18n-ignore: Internal AgentHost CLI option; never shown as UI text.
     arguments << lit("--model") << request.modelId;
+  if(!request.reasoningEffort.isEmpty())
+    arguments << (QStringLiteral("--reasoning-effort=") + request.reasoningEffort);
   if(!request.skill.isEmpty())
     arguments << lit("--skill") << request.skill;
   for(const QString &server : request.mcpServerIds)
@@ -14509,6 +14822,7 @@ void AIAssistant::adjustQueuedChat(const QString &taskId)
   request.conversationId = directionRequest.conversationId;
   request.profileId = directionRequest.profileId;
   request.modelId = directionRequest.modelId;
+  request.reasoningEffort = directionRequest.reasoningEffort;
   request.prompt = direction;
   // The direction message is a new user action. Bind the restarted turn to
   // the state frozen when that queued direction was sent, not to the older
