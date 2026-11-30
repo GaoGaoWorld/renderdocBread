@@ -53,6 +53,20 @@ def test_known_subscription_message_ids_are_covered_by_qrenderdoc() -> None:
             assistant_source[table_start:table_end],
         )
     )
+    translator_start = assistant_source.index("QString localizeProviderRuntimeMessage(", table_end)
+    translator_end = assistant_source.index("\n}", translator_start)
+    translator = assistant_source[translator_start:translator_end]
+    catalog_branch = re.search(
+        r'if\((?P<condition>[^{}]+)\)\s*\{(?P<body>[^{}]*localizeProviderCatalogText\([^{}]+)\}',
+        translator,
+    )
+    assert catalog_branch is not None
+    assert 'lit("subscription_instruction")' in catalog_branch["body"]
+    catalog_ids = set(re.findall(
+        r'messageId == QLatin1String\("(subscription\.[a-z0-9-]+)"\)', catalog_branch["condition"],
+    ))
+    assert {"subscription.terminal-opened", "subscription.deepseek-harness-web-waiting"} <= catalog_ids
+    native_ids.update(catalog_ids)
 
     assert python_ids
     assert python_ids <= native_ids, sorted(python_ids - native_ids)
@@ -490,6 +504,8 @@ async def test_first_codex_browser_login_reaches_both_terminal_events(
     assert emitted[-1]["authenticated"] is True
     assert emitted[-1]["testCompleted"] is True
     assert emitted[-1]["models"] == ["codex-test"]
+    assert emitted[-2]["modelReasoningEfforts"] == {"codex-test": ["low", "high"]}
+    assert emitted[-1]["modelReasoningEfforts"] == {"codex-test": ["low", "high"]}
 
 
 @pytest.mark.asyncio
@@ -1108,6 +1124,110 @@ async def test_terminal_login_uses_catalog_command_and_contained_workspace(
         backend.close()
 
 
+@pytest.mark.asyncio
+async def test_deepseek_harness_connect_reuses_scoped_credentials_after_setup(tmp_path, monkeypatch):
+    from replaylab_agent.connectors import subscription
+
+    profile = Profile("dsh-test", "deepseek-harness-acp", options={"allow_unsandboxed_agent": True})
+    env = {"LOCALAPPDATA": str(tmp_path), "PATH": "C:/trusted"}
+    calls, events = [], []
+    official = '["deepseek-official","deepseek-v4-flash"]'
+    account = '["deepseek-account","deepseek-flash"]'
+    process = SimpleNamespace(stopped=False, poll=lambda: None)
+
+    class FakeConnector:
+        async def test_connection(self, *, preload_model_reasoning=False):
+            assert preload_model_reasoning
+            assert process.stopped
+            return {
+                "models": [official, account],
+                "modelReasoningEfforts": {official: ["high"], account: ["low", "max"]},
+            }
+
+    def setup(argv, *, env, **kwargs):
+        calls.append(argv)
+        assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
+        if os.name == "nt":
+            assert kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
+            assert not kwargs["creationflags"] & subprocess.CREATE_NEW_CONSOLE
+        home = Path(env["DSH_HOME"])
+        home.mkdir(parents=True)
+        credential_path = home / ".credentials.yaml"
+        credential_path.write_text(
+            "version: 1\nrecords:\n  deepseek-account-platform/device:\n    kind: grant\n",
+            encoding="utf-8")
+
+        def save_credentials():
+            assert not process.stopped
+            credential_path.write_text(
+                "version: 1\nrecords:\n  deepseek-account-platform/default:\n"
+                "    kind: grant\n    payload:\n      version: 1\n      token: fixture\n"
+                "      issuer: https://platform.deepseek.com\n",
+                encoding="utf-8")
+
+        asyncio.get_running_loop().call_later(0.02, save_credentials)
+        return process
+
+    monkeypatch.setattr(subscription, "resolve_agent_executable", lambda *args, **kwargs: "C:/trusted/dsh.cmd")
+    monkeypatch.setattr(subscription, "resolve_known_vendor_executable", lambda *args, **kwargs: "C:/trusted/dsh.cmd")
+    monkeypatch.setattr(subscription, "_terminate_popen_tree", lambda child: setattr(child, "stopped", True))
+    monkeypatch.setattr(subscription, "_DEEPSEEK_LOGIN_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(subscription, "_DEEPSEEK_LOGIN_SETTLE_SECONDS", 0.01)
+
+    def backend():
+        return subscription.SubscriptionBackend(
+            profile, timeout=5, emit=events.append, environ=env,
+            acp_factory=lambda *_args: FakeConnector(), popen_factory=setup,
+        )
+
+    unconfigured = await backend().test(asyncio.Event())
+    assert not unconfigured.authenticated
+    assert unconfigured.message_id == "subscription.deepseek-harness-setup-required"
+    connected = await backend().connect("browser", asyncio.Event())
+    assert connected.authenticated and not connected.terminal_opened
+    assert connected.models == (account,)
+    assert connected.model_reasoning_efforts == {account: ["low", "max"]}
+    reused = await backend().connect("browser", asyncio.Event())
+    assert reused.authenticated and not reused.terminal_opened
+    assert calls == [["C:/trusted/dsh.cmd", "--profile", "web", "--host", "127.0.0.1", "--port", "0"]]
+    assert [(event["kind"], event["messageId"]) for event in events] == [
+        ("loginStarted", "subscription.deepseek-harness-web-waiting"),
+        ("loginCompleted", "subscription.acp-login-completed"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["cancelled", "timed out", "exited before credentials"])
+async def test_deepseek_owned_web_setup_is_cleaned_up_on_failure(tmp_path, monkeypatch, failure):
+    from replaylab_agent.connectors import subscription
+
+    profile = Profile("dsh-test", "deepseek-harness-acp", options={"allow_unsandboxed_agent": True})
+    process = SimpleNamespace(poll=lambda: 2 if failure.startswith("exited") else None)
+    stopped, events = [], []
+    cancel = asyncio.Event()
+
+    def start(*args, **kwargs):
+        if failure == "cancelled":
+            asyncio.get_running_loop().call_soon(cancel.set)
+        return process
+
+    def no_acp(*args, **kwargs):
+        pytest.fail("ACP must wait until valid credentials have been saved")
+
+    monkeypatch.setattr(subscription, "resolve_agent_executable", lambda *args, **kwargs: "dsh")
+    monkeypatch.setattr(subscription, "resolve_known_vendor_executable", lambda *args, **kwargs: "dsh")
+    monkeypatch.setattr(subscription, "_terminate_popen_tree", stopped.append)
+    backend = subscription.SubscriptionBackend(
+        profile, timeout=0.08, emit=events.append, environ={"LOCALAPPDATA": str(tmp_path)},
+        acp_factory=no_acp, popen_factory=start,
+    )
+    error = subscription.SubscriptionCancelled if failure == "cancelled" else ConnectorError
+    with pytest.raises(error, match=failure):
+        await backend.connect("browser", cancel)
+    assert stopped == [process]
+    assert [event["kind"] for event in events] == ["loginStarted"]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows console flags are platform-specific")
 @pytest.mark.asyncio
 async def test_claude_login_and_acp_share_the_profile_scoped_state_root(
@@ -1366,8 +1486,9 @@ async def test_subscription_backend_explains_missing_standard_model_list(
     import replaylab_agent.connectors.subscription as subscription
 
     class FakeACP:
-        async def test_connection(self):
-            return {"sessionId": "session-1", "models": []}
+        async def test_connection(self, *, preload_model_reasoning=False):
+            assert preload_model_reasoning
+            return {"sessionId": "session-1", "models": [], "modelReasoningEfforts": {"": ["low"]}}
 
     monkeypatch.setattr(
         subscription,
@@ -1390,5 +1511,6 @@ async def test_subscription_backend_explains_missing_standard_model_list(
 
     assert result.authenticated is True
     assert result.models == ()
+    assert result.model_reasoning_efforts == {"": ["low"]}
     assert "did not expose a standard model list" in result.message
     assert result.message_id == "subscription.acp-test-no-models"

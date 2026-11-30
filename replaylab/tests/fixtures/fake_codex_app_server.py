@@ -164,6 +164,7 @@ for line in sys.stdin:
                             "id": "codex-test",
                             "model": "codex-test",
                             "displayName": "Codex Test",
+                            "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}],
                             "hidden": False,
                             "isDefault": True,
                         }

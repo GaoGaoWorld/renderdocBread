@@ -106,6 +106,7 @@ def test_legacy_profile_and_unrelated_metadata_survive_edit(native):
     rows = json.loads(native("profile", "list", "--json")["output"])
     assert rows[0]["models"] == ["legacy"]
     assert rows[0]["defaultModel"] == "legacy"
+    assert rows[0]["modelReasoningEfforts"] == {}
     assert add(native, "other")["exitCode"] == 0
     payload = json.loads(native.path.read_text())
     assert payload["profiles"][0] == profile
@@ -114,6 +115,68 @@ def test_legacy_profile_and_unrelated_metadata_survive_edit(native):
     restored = ProfileStore(native.path).load().profiles["old"]
     assert restored.model == "legacy"
     assert restored.options == {"temperature": 0.25}
+
+
+
+def test_prefetched_model_efforts_round_trip_and_invalidate(native):
+    enabled = (
+        "--allowed-model", "gpt-5.4",
+        "--allowed-model", "gpt-4.1",
+        "--default-model", "gpt-5.4",
+    )
+    cache = {"gpt-5.4": ["low", "high"], "gpt-4.1": []}
+    discovered = {
+        **cache,
+        "gpt-5.4": ["low", "high", "low"],
+        "gpt-5.4-mini": ["medium"],
+    }
+    result = native(
+        "profile", "add", "fetched", "--preset", "openai", *enabled,
+        "--model-reasoning-efforts-json", json.dumps(discovered), "--json",
+    )
+    assert result["exitCode"] == 0, result
+    assert json.loads(result["output"])["modelReasoningEfforts"] == cache
+    payload = json.loads(native.path.read_text())
+    entry = payload["modelReasoningEffortsByProfile"]["fetched"]
+    assert entry["binding"]
+    assert entry["efforts"] == cache
+    assert "model_reasoning_efforts" not in payload["profiles"][0]
+    assert ProfileStore(native.path).load().profiles["fetched"].models == ["gpt-5.4", "gpt-4.1"]
+    rows = json.loads(native("profile", "list", "--json")["output"])
+    assert rows[0]["modelReasoningEfforts"] == cache
+
+    result = native("profile", "update", "fetched", "--title", "Renamed", *enabled, "--json")
+    assert result["exitCode"] == 0, result
+    assert json.loads(result["output"])["modelReasoningEfforts"] == cache
+
+    result = native(
+        "profile", "models", "fetched",
+        "--allowed-model", "gpt-4.1", "--default-model", "gpt-4.1", "--json",
+    )
+    assert result["exitCode"] == 0, result
+    assert json.loads(result["output"])["modelReasoningEfforts"] == {"gpt-4.1": []}
+
+    result = native(
+        "profile", "update", "fetched", "--base-url", "https://other.example/v1", *enabled, "--json",
+    )
+    assert result["exitCode"] == 0, result
+    rows = json.loads(native("profile", "list", "--json")["output"])
+    assert rows[0]["modelReasoningEfforts"] == {}
+    assert "modelReasoningEffortsByProfile" not in json.loads(native.path.read_text())
+
+
+def test_agent_default_effort_hints_allow_opaque_values(native):
+    cache = {"": ["-high", "extra high"]}
+    result = native(
+        "profile", "add", "agent-default", "--preset", "antigravity-acp",
+        "--model-reasoning-efforts-json", json.dumps(cache), "--json",
+    )
+    assert result["exitCode"] == 0, result
+    assert json.loads(result["output"])["modelReasoningEfforts"] == cache
+    profile = ProfileStore(native.path).load().profiles["agent-default"]
+    assert profile.models == []
+    rows = json.loads(native("profile", "list", "--json")["output"])
+    assert rows[0]["modelReasoningEfforts"] == cache
 
 
 def test_backend_and_gui_writers_merge_unrelated_connections(native):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from .errors import AuthenticationError, ConfigurationError
 
@@ -108,6 +110,8 @@ RESERVED_CREDENTIAL_ENV = (
             "COPILOT_HOME",
             "CURSOR_CONFIG_DIR",
             "CURL_CA_BUNDLE",
+            "DSH_HOME",
+            "DSH_TELEMETRY_DISABLED",
             "DYLD_INSERT_LIBRARIES",
             "DYLD_LIBRARY_PATH",
             "HTTP_PROXY",
@@ -140,6 +144,8 @@ _KNOWN_VENDOR_COMMANDS = {
     "copilot-acp": "copilot",
     "cursor-acp": "cursor-agent",
     "gemini-acp": "gemini",
+    "antigravity-acp": "agy",
+    "deepseek-harness-acp": "dsh",
     "qwen-acp": "qwen",
     "kimi-acp": "kimi",
     "codebuddy-acp": "codebuddy",
@@ -155,6 +161,7 @@ _NPM_SHIMS = {
         "codex",
         "copilot-acp",
         "gemini-acp",
+        "deepseek-harness-acp",
         "qwen-acp",
         "kimi-acp",
         "codebuddy-acp",
@@ -253,6 +260,18 @@ def external_agent_environment(
         result["GEMINI_CLI_HOME"] = str(home)
         result["GEMINI_CLI_TRUST_WORKSPACE"] = "true"
         _redirect_process_home(result, home)
+    elif profile.preset == "antigravity-acp":
+        # Google sign-in and ACP both use this isolated Antigravity CLI home.
+        _redirect_process_home(result, managed_vendor_profile_home(profile, environ=source))
+        _add_vendor_proxies(result, environ)
+    elif profile.preset == "deepseek-harness-acp":
+        home = managed_vendor_profile_home(profile, environ=source)
+        _redirect_process_home(result, home)
+        result["DSH_HOME"] = str(home)
+        result["DSH_TELEMETRY_DISABLED"] = "1"
+        if api_key := source.get("DEEPSEEK_API_KEY"):
+            result["DEEPSEEK_API_KEY"] = api_key
+        _add_vendor_proxies(result, environ)
     elif profile.preset == "qwen-acp":
         # Qwen Code stores state below ~/.qwen and currently publishes no
         # separate data-root override. The managed OS home isolates account,
@@ -294,6 +313,8 @@ def external_agent_environment(
 _MANAGED_VENDOR_STATE_DIRS = {
     "copilot-acp": "copilot",
     "gemini-acp": "gemini",
+    "antigravity-acp": "antigravity",
+    "deepseek-harness-acp": "deepseek-harness",
     "qwen-acp": "qwen",
     "kimi-acp": "kimi",
     "claude-code-acp": "claude",
@@ -301,6 +322,8 @@ _MANAGED_VENDOR_STATE_DIRS = {
 _MANAGED_VENDOR_STATE_LABELS = {
     "copilot-acp": "Copilot",
     "gemini-acp": "Gemini",
+    "antigravity-acp": "Antigravity",
+    "deepseek-harness-acp": "DeepSeek Harness",
     "qwen-acp": "Qwen",
     "kimi-acp": "Kimi",
     "claude-code-acp": "Claude",
@@ -315,6 +338,77 @@ def _redirect_process_home(environment: dict[str, str], home: Path) -> None:
     if home.drive:
         environment["HOMEDRIVE"] = home.drive
         environment["HOMEPATH"] = str(home)[len(home.drive) :] or "\\"
+
+
+def _add_vendor_proxies(environment: dict[str, str], source: Mapping[str, str] | None) -> None:
+    # The vendor CLI talks to public APIs and local Bread MCP independently.
+    # urllib also discovers configured Windows HTTP proxies for GUI launches.
+    from urllib.request import getproxies
+
+    proxies = {
+        name.upper(): value for name, value in (os.environ if source is None else source).items()
+        if name.upper() in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"} and value
+    }
+    if source is None and not (proxies.keys() - {"NO_PROXY"}):
+        system = getproxies()
+        for scheme in ("http", "https", "all"):
+            if system.get(scheme):
+                proxies[f"{scheme.upper()}_PROXY"] = system[scheme]
+    if proxies.keys() - {"NO_PROXY"}:
+        excludes = [part.strip() for part in proxies.get("NO_PROXY", "").split(",") if part.strip()]
+        proxies["NO_PROXY"] = ",".join(dict.fromkeys([*excludes, "localhost", "127.0.0.1", "::1"]))
+    environment.update(proxies)
+
+
+def deepseek_harness_auth_source(environment: Mapping[str, str]) -> str:
+    """Return the locally configured official credential type without exposing its value."""
+
+    credential = deepseek_harness_credential_state(environment)
+    return credential[0] if credential else ""
+
+
+def deepseek_harness_credential_state(environment: Mapping[str, str]) -> tuple[str, bytes] | None:
+    """Read the effective credential type and a private equality check for setup polling."""
+
+    api_key = environment.get("DEEPSEEK_API_KEY", "")
+    if api_key.strip():
+        return "api-key", hashlib.sha256(api_key.encode("utf-8")).digest()
+    home = str(environment.get("DSH_HOME", ""))
+    if not home or not Path(home).is_absolute():
+        return None
+    import yaml
+
+    try:
+        with (Path(home) / ".credentials.yaml").open("rb") as stream:
+            document = stream.read(1024 * 1024 + 1)
+        if len(document) > 1024 * 1024:
+            return None
+        credentials = yaml.safe_load(document)
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return None
+    if not isinstance(credentials, dict) or credentials.get("version") != 1:
+        return None
+    refs = credentials.get("refs")
+    api_key = refs.get("DEEPSEEK_API_KEY") if isinstance(refs, dict) else None
+    if isinstance(api_key, str) and api_key.strip():
+        return "api-key", hashlib.sha256(api_key.encode("utf-8")).digest()
+    records = credentials.get("records")
+    account = records.get("deepseek-account-platform/default") if isinstance(records, dict) else None
+    if not isinstance(account, dict) or account.get("kind") != "grant":
+        return None
+    payload = account.get("payload")
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        return None
+    token, issuer = payload.get("token"), payload.get("issuer")
+    if not isinstance(token, str) or not token.strip() or not isinstance(issuer, str):
+        return None
+    try:
+        origin = urlsplit(issuer)
+        if origin.scheme == "https" and origin.hostname and not origin.username and not origin.password:
+            return "account", hashlib.sha256((issuer + "\0" + token).encode("utf-8")).digest()
+    except (UnicodeError, ValueError):
+        pass
+    return None
 
 
 def managed_vendor_profile_home(
@@ -1106,11 +1200,24 @@ def _installed_cursor_executable(source: Mapping[str, str]) -> str:
     if local is None:
         return ""
     root = _safe_literal_directory(local, "cursor-agent")
-    if root is None:
+    return _windows_vendor_executable(root, "cursor-agent") if root else ""
+
+
+def _installed_antigravity_executable(source: Mapping[str, str]) -> str:
+    """Resolve the Windows installer path even when Explorer has a stale PATH."""
+
+    local = _safe_base(str(source.get("LOCALAPPDATA", "")))
+    root = _safe_literal_directory(local, "agy") if local else None
+    bin_dir = _safe_literal_directory(root, "bin") if root else None
+    return _windows_vendor_executable(bin_dir, "agy") if bin_dir else ""
+
+
+def _windows_vendor_executable(root: Path, command: str) -> str:
+    if not root.is_absolute():
         return ""
     for filename, minimum_size, maximum_size, require_pe in (
-        ("cursor-agent.exe", _MIN_CURSOR_EXE_BYTES, _MAX_CURSOR_EXE_BYTES, True),
-        ("cursor-agent.cmd", 1, _MAX_NPM_SHIM_BYTES, False),
+        (f"{command}.exe", _MIN_CURSOR_EXE_BYTES, _MAX_CURSOR_EXE_BYTES, True),
+        (f"{command}.cmd", 1, _MAX_NPM_SHIM_BYTES, False),
     ):
         candidate = root / filename
         if (
@@ -1159,6 +1266,10 @@ def resolve_known_vendor_executable(
             return resolved
     if preset_id == "cursor-acp":
         resolved = _installed_cursor_executable(source)
+        if resolved:
+            return resolved
+    if preset_id == "antigravity-acp":
+        resolved = _installed_antigravity_executable(source)
         if resolved:
             return resolved
     return _npm_vendor_shim(preset_id, source)

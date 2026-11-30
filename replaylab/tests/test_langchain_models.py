@@ -5,15 +5,16 @@ import asyncio
 import json
 from types import SimpleNamespace
 from unittest import mock
-
 import httpx
 import pytest
+from langchain_core.messages import HumanMessage
 
 from replaylab_agent.connectors import langchain_models
 from replaylab_agent.connectors import openai_compatibility
 from replaylab_agent.errors import ConfigurationError
 from replaylab_agent.profiles import Profile
 from replaylab_agent.provider_diagnostics import provider_failure_metadata
+from replaylab_agent.reasoning_effort import native_reasoning_efforts
 
 
 @pytest.mark.parametrize("preset,url,options,constructor", [
@@ -88,6 +89,64 @@ def test_gemini_thinking_budget_reaches_real_request_config(options, expected):
         asyncio.run(model.client.aio.aclose())
 
 
+def test_reasoning_effort_is_model_and_provider_specific():
+    assert native_reasoning_efforts(Profile("test", "openai", "gpt-5.4"), "gpt-5.4-2026-03-05") == (
+        "none", "low", "medium", "high", "xhigh"
+    )
+    assert not native_reasoning_efforts(Profile("test", "openai", "gpt-4.1"), "gpt-4.1")
+    assert not native_reasoning_efforts(
+        Profile("test", "openai", "gpt-5.4", base_url="https://gateway.invalid/v1"), "gpt-5.4"
+    )
+    assert native_reasoning_efforts(Profile("test", "gemini", "models/gemini-3-pro-preview"),
+                                    "models/gemini-3-pro-preview") == ("low", "high")
+
+
+@pytest.mark.parametrize("surface", ["chat", "responses"])
+def test_openai_explicit_reasoning_effort_reaches_request_without_rewriting_legacy_settings(surface):
+    profile = Profile("test", "openai", "gpt-5.2", options={"api": surface, "reasoning_effort": "low"})
+    model = langchain_models.build_chat_model(
+        profile, reasoning_effort="xhigh", environ={profile.key_env: "synthetic-key"}
+    )
+    try:
+        payload = model._get_request_payload([HumanMessage(content="fixture")])
+        if surface == "chat":
+            assert payload["reasoning_effort"] == "xhigh"
+        else:
+            assert payload["reasoning"]["effort"] == "xhigh"
+            assert "reasoning_effort" not in payload
+        assert profile.options["reasoning_effort"] == "low"
+    finally:
+        model.root_client.close()
+        asyncio.run(model.root_async_client.close())
+
+
+def test_claude_effort_uses_adaptive_messages_and_default_omits_effort():
+    profile = Profile("test", "anthropic", "claude-opus-4-7")
+    kwargs = {"environ": {profile.key_env: "synthetic-key"}}
+    messages = [HumanMessage(content="fixture")]
+    default = langchain_models.build_chat_model(profile, **kwargs)._get_request_payload(messages)
+    assert "output_config" not in default and "thinking" not in default
+    explicit = langchain_models.build_chat_model(
+        profile, reasoning_effort="high", **kwargs
+    )._get_request_payload(messages)
+    assert explicit["output_config"] == {"effort": "high"}
+    assert explicit["thinking"] == {"type": "adaptive", "display": "summarized"}
+
+
+def test_gemini_effort_reaches_real_thinking_level_config():
+    profile = Profile("test", "gemini", "gemini-3-pro-preview", options={"thinking_budget_tokens": 8000})
+    model = langchain_models.build_chat_model(
+        profile, reasoning_effort="low", environ={profile.key_env: "synthetic-key"}
+    )
+    try:
+        config = model._build_thinking_config()
+        assert config.thinking_level.lower() == "low"
+        assert config.thinking_budget is None
+    finally:
+        model.client.close()
+        asyncio.run(model.client.aio.aclose())
+
+
 @pytest.mark.parametrize("preset", ["gemini", "vertex"])
 def test_unsupported_google_override_rejected_before_sdk_or_credentials(preset):
     profile = Profile(id="test", preset=preset, model="fixture-model", base_url="https://gateway.invalid")
@@ -104,7 +163,7 @@ def _chat_response():
                          "finish_reason": "stop"}]}
 
 
-def _transport_model(monkeypatch, handler):
+def _transport_model(monkeypatch, handler, *, profile=None, reasoning_effort=""):
     from langchain_openai import ChatOpenAI
     sync = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
     async_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -118,10 +177,36 @@ def _transport_model(monkeypatch, handler):
 
     monkeypatch.setattr(langchain_models, "_load", lambda *args: SimpleNamespace(
         ChatOpenAI=TestChatOpenAI))
-    profile = Profile(id="test", preset="custom-openai", model="fixture-model",
-                      base_url="https://api.invalid/v1", options={"api": "chat"})
-    model = langchain_models.build_chat_model(profile, environ={profile.key_env: "synthetic-key"})
+    profile = profile or Profile(id="test", preset="custom-openai", model="fixture-model",
+                                 base_url="https://api.invalid/v1", options={"api": "chat"})
+    model = langchain_models.build_chat_model(
+        profile, environ={profile.key_env: "synthetic-key"}, reasoning_effort=reasoning_effort
+    )
     return model
+
+
+@pytest.mark.asyncio
+async def test_explicit_reasoning_effort_is_never_silently_dropped(monkeypatch):
+    requests = []
+
+    async def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(400, json={"error": {
+            "code": "unsupported_parameter", "param": "reasoning_effort",
+            "message": "Unsupported parameter: reasoning_effort",
+        }})
+
+    model = _transport_model(
+        monkeypatch, handler, profile=Profile("official", "openai", "gpt-5.4", options={"api": "chat"}),
+        reasoning_effort="high",
+    )
+    try:
+        with pytest.raises(Exception, match="Unsupported parameter"):
+            await model.ainvoke("fixture request")
+        assert len(requests) == 1 and requests[0]["reasoning_effort"] == "high"
+    finally:
+        model.root_client.close()
+        await model.root_async_client.close()
 
 
 @pytest.mark.asyncio

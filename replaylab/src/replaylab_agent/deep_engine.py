@@ -663,7 +663,9 @@ class DeepAgentsEngine:
             model = self._model_factory(request.profile, request.model)
         else:
             from .connectors.langchain_models import build_chat_model
-            model = build_chat_model(request.profile, model=request.model)
+            model = build_chat_model(
+                request.profile, model=request.model, reasoning_effort=request.reasoning_effort
+            )
         return configure_model_context(model, request.profile, request.model)
 
     def subagent_effects(self) -> tuple[str, ...]:

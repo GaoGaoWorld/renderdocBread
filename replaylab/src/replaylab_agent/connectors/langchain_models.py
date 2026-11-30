@@ -13,6 +13,7 @@ from typing import Any, Mapping
 
 from ..errors import ConfigurationError, ConnectorError
 from ..profiles import Profile, azure_endpoint_uses_v1
+from ..reasoning_effort import claude_uses_adaptive_thinking, native_reasoning_efforts
 
 _INSTALL_HINT = 'pip install "replaylab-agenthost"'
 _LOCAL_API_KEY_PLACEHOLDER = "replaylab-local-no-key"
@@ -87,6 +88,7 @@ def build_chat_model(
     profile: Profile,
     *,
     model: str = "",
+    reasoning_effort: str = "",
     environ: Mapping[str, str] | None = None,
     max_retries: int | None = None,
 ) -> Any:
@@ -104,6 +106,9 @@ def build_chat_model(
     environment = None if environ is None else dict(environ)
     model_name = profile.resolve_model(model)
     protocol = provider.protocol
+    if reasoning_effort and reasoning_effort not in native_reasoning_efforts(profile, model_name):
+        raise ConfigurationError("The selected model does not support the requested reasoning effort.")
+    effort = reasoning_effort or profile.options.get("reasoning_effort")
     stream_thinking = profile.options.get("stream_thinking")
     budget = 0 if stream_thinking is False else _thinking_budget(profile)
     # Whether the user asked for reasoning at all, as opposed to the default budget
@@ -134,9 +139,10 @@ def build_chat_model(
             raise ConfigurationError(f"profile '{profile.id}' options.api must be 'chat' or 'responses'")
         kwargs = _common_kwargs(profile, max_retries, openai_stream=True)
         kwargs.update({"model": model_name, "api_key": api_key, "base_url": endpoint})
+        if reasoning_effort and reasoning_effort != "none":
+            kwargs.pop("temperature", None)
         if _max_output_tokens(profile):
             kwargs["max_tokens"] = _max_output_tokens(profile)
-        effort = profile.options.get("reasoning_effort")
         if surface == "responses":
             kwargs["use_responses_api"] = True
             # Only when asked: `reasoning` is accepted by reasoning models alone, and
@@ -147,7 +153,7 @@ def build_chat_model(
             # surface a separate `reasoning_effort` next to `reasoning` is forwarded
             # as an unknown argument by some langchain-openai versions.
             reasoning: dict[str, str] = {}
-            if budget > 0 and thinking_requested:
+            if budget > 0 and thinking_requested and effort != "none":
                 reasoning["summary"] = "detailed"
             if effort is not None:
                 reasoning["effort"] = str(effort)
@@ -156,7 +162,9 @@ def build_chat_model(
         elif effort is not None:
             kwargs["reasoning_effort"] = str(effort)
         from .openai_compatibility import compatible_chat_model
-        return compatible_chat_model(module.ChatOpenAI, kwargs)
+        return compatible_chat_model(
+            module.ChatOpenAI, kwargs, require_reasoning_effort=bool(reasoning_effort)
+        )
 
     if protocol == "anthropic-messages":
         endpoint = _require_endpoint(profile)
@@ -169,7 +177,19 @@ def build_chat_model(
         # The stock Anthropic preset thinks by default; a custom Anthropic-protocol
         # profile (a proxy, Bedrock-style gateway) thinks when asked, by the same
         # switches the Responses branch honours.
-        if budget > 0 and (thinking_requested or profile.preset == "anthropic"):
+        adaptive = claude_uses_adaptive_thinking(
+            profile, model_name, explicit_effort=bool(reasoning_effort)
+        )
+        if reasoning_effort:
+            kwargs["effort"] = reasoning_effort
+        if adaptive:
+            if reasoning_effort or stream_thinking is True:
+                kwargs["thinking"] = {
+                    "type": "adaptive",
+                    "display": "omitted" if stream_thinking is False else "summarized",
+                }
+                kwargs.pop("temperature", None)
+        elif budget > 0 and (thinking_requested or profile.preset == "anthropic"):
             thinking_tokens = max(1024, budget)
             kwargs["thinking"] = {"type": "enabled", "budget_tokens": thinking_tokens}
             kwargs.pop("temperature", None)  # Anthropic refuses temperature with thinking
@@ -201,7 +221,9 @@ def build_chat_model(
         kwargs.update({"model": model_name, "google_api_key": api_key})
         if _max_output_tokens(profile):
             kwargs["max_output_tokens"] = _max_output_tokens(profile)
-        if "thinking_budget_tokens" in profile.options or stream_thinking is not None:
+        if reasoning_effort:
+            kwargs["thinking_level"] = reasoning_effort
+        elif "thinking_budget_tokens" in profile.options or stream_thinking is not None:
             kwargs["thinking_budget"] = budget
         if stream_thinking is not None or budget > 0:
             kwargs["include_thoughts"] = budget > 0

@@ -172,6 +172,7 @@ def _parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", help="run one chat or exact Skill request")
     run.add_argument("--profile", default="")
     run.add_argument("--model", default="")
+    run.add_argument("--reasoning-effort", default="")
     run.add_argument("--skill", default="")
     run.add_argument("--intent-kind", choices=SUPPORTED_INTENT_KINDS, default="")
     prompt = run.add_mutually_exclusive_group(required=True)
@@ -236,6 +237,11 @@ def _parser() -> argparse.ArgumentParser:
     test_model.add_argument("--model", default="")
     test_model.add_argument("--timeout", type=float, default=90.0)
     test_model.add_argument("--json", action="store_true")
+
+    efforts = profile_commands.add_parser("reasoning-efforts")
+    efforts.add_argument("--profile", required=True)
+    efforts.add_argument("--model", default="")
+    efforts.add_argument("--json", action="store_true")
 
     credential = profile_commands.add_parser("credential")
     credential_commands = credential.add_subparsers(dest="credential_command", required=True)
@@ -552,6 +558,8 @@ def _remove_provider_state(profile: Profile) -> None:
     elif profile.preset in {
         "copilot-acp",
         "gemini-acp",
+        "antigravity-acp",
+        "deepseek-harness-acp",
         "qwen-acp",
         "kimi-acp",
         "claude-code-acp",
@@ -853,7 +861,7 @@ def _discovery_profile(args: argparse.Namespace, store: ProfileStore) -> Profile
     return store.active()
 
 
-def _codex_connector(profile: Profile, *, timeout: float) -> Any:
+def _codex_connector(profile: Profile, *, timeout: float, cwd: Path | None = None) -> Any:
     if profile.provider.protocol != "codex-app-server":
         raise ValueError("this operation is available only for a Codex app-server profile")
     from .connectors.codex_app_server import CodexAppServerConnector
@@ -861,15 +869,18 @@ def _codex_connector(profile: Profile, *, timeout: float) -> Any:
 
     return CodexAppServerConnector(
         resolved_agent_argv(profile),
-        cwd=Path.cwd(),
+        cwd=cwd or Path.cwd(),
         timeout=timeout,
         env=external_agent_environment(profile),
     )
 
 
 async def _models_command(args: argparse.Namespace, store: ProfileStore) -> int:
+    from .reasoning_effort import codex_model_reasoning_efforts, native_reasoning_efforts
+
     profile = _discovery_profile(args, store)
     preset = get_preset(profile.preset)
+    model_efforts: dict[str, list[str]] = {}
     if preset.selectable_models:
         models = list(preset.selectable_models)
         payload = {
@@ -892,6 +903,7 @@ async def _models_command(args: argparse.Namespace, store: ProfileStore) -> int:
             value = item.get("id", item.get("model", ""))
             if isinstance(value, str) and value and value not in models:
                 models.append(value)
+        model_efforts = codex_model_reasoning_efforts(details, models)
         payload = {
             "profile": profile.id if args.profile else "",
             "preset": profile.preset,
@@ -907,6 +919,7 @@ async def _models_command(args: argparse.Namespace, store: ProfileStore) -> int:
         endpoint, models, attempts = await discover_models(
             profile, timeout=args.timeout, api_key=key
         )
+        model_efforts = {model: list(native_reasoning_efforts(profile, model)) for model in models}
         payload = {
             "profile": profile.id if args.profile else "",
             "preset": profile.preset,
@@ -917,6 +930,7 @@ async def _models_command(args: argparse.Namespace, store: ProfileStore) -> int:
             "modelDetails": [{"id": value, "displayName": value} for value in models],
             "attempts": attempts,
         }
+    payload["modelReasoningEfforts"] = model_efforts
     if args.json:
         _print_machine_json(payload)
     else:
@@ -990,6 +1004,53 @@ async def _test_model_command(args: argparse.Namespace, store: ProfileStore) -> 
     else:
         print(payload["message"] + ((" " + payload["diagnostic"]) if payload["diagnostic"] else ""))
     return 0 if payload["ok"] else 1
+
+
+async def _reasoning_efforts_command(args: argparse.Namespace, store: ProfileStore) -> int:
+    from tempfile import TemporaryDirectory
+
+    from .reasoning_effort import codex_reasoning_efforts, native_reasoning_efforts
+
+    profile = _selected_profile(store, args.profile)
+    model = profile.resolve_model(args.model)
+    protocol = profile.provider.protocol
+    efforts = list(native_reasoning_efforts(profile, model))
+    trusted_acp = protocol == "acp" and profile.options.get("allow_unsandboxed_agent") is True
+    if trusted_acp or protocol == "codex-app-server":
+        timeout = 15.0
+        with TemporaryDirectory(prefix="bread-reasoning-") as directory:
+            async with asyncio.timeout(timeout):
+                if trusted_acp:
+                    from .connectors.acp import ACPConnector
+                    from .native_vendor import session_meta
+                    from .process_env import external_agent_environment, resolved_agent_argv
+
+                    connector = ACPConnector(
+                        resolved_agent_argv(profile),
+                        cwd=Path(directory),
+                        timeout=timeout,
+                        env=external_agent_environment(profile, model=model),
+                        authentication_method=profile.provider.acp_auth_method,
+                        provider_id=profile.preset,
+                        session_meta=session_meta(profile),
+                    )
+                    result = await connector.test_connection(authenticate=False, reasoning_for_model=model)
+                    model, efforts = result["model"] or model, result["efforts"]
+                else:
+                    async with _codex_connector(profile, timeout=timeout, cwd=Path(directory)) as connector:
+                        models = await connector.list_models(include_hidden=True)
+                    row = next((item for item in models if (
+                        model in (item.get("id"), item.get("model")) if model
+                        else item.get("isDefault") is True
+                    )), {})
+                    model = model or row.get("id") or row.get("model") or ""
+                    efforts = codex_reasoning_efforts(row) or []
+    payload = {"profile": profile.id, "model": model, "efforts": efforts}
+    if args.json:
+        _print_machine_json(payload)
+    else:
+        print("Reasoning efforts: " + (", ".join(efforts) or "<none>"))
+    return 0
 
 
 def _start_subscription_control_reader(
@@ -1193,6 +1254,7 @@ async def _subscription_command(
                 authenticated=result.authenticated,
                 terminalOpened=result.terminal_opened,
                 models=list(result.models),
+                modelReasoningEfforts=getattr(result, "model_reasoning_efforts", {}),
                 account=result.account,
                 testCompleted=True,
             )
@@ -1205,6 +1267,7 @@ async def _subscription_command(
                 authenticated=result.authenticated,
                 terminalOpened=result.terminal_opened,
                 models=list(result.models),
+                modelReasoningEfforts=getattr(result, "model_reasoning_efforts", {}),
                 account=result.account,
                 testCompleted=True,
             )
@@ -1226,6 +1289,7 @@ async def _subscription_command(
                 authenticated=result.authenticated,
                 terminalOpened=result.terminal_opened,
                 models=list(result.models),
+                modelReasoningEfforts=getattr(result, "model_reasoning_efforts", {}),
                 account=result.account,
                 testCompleted=True,
             )
@@ -1356,6 +1420,14 @@ async def _run_once_owned(args: argparse.Namespace, store: ProfileStore) -> int:
     profile = _selected_profile(store, args.profile)
     profile.validate()
     model = profile.resolve_model(args.model)
+    reasoning_effort = getattr(args, "reasoning_effort", "")
+    if reasoning_effort:
+        from .reasoning_effort import native_reasoning_efforts, valid_reasoning_effort
+
+        if not valid_reasoning_effort(reasoning_effort):
+            raise ConfigurationError("The reasoning effort identifier is invalid.")
+        if profile.provider.kind == "model" and reasoning_effort not in native_reasoning_efforts(profile, model):
+            raise ConfigurationError("The selected model does not support the requested reasoning effort.")
     context, instance_id, capture_path = _read_context(args)
     prompt = _read_prompt(args)
     envelope_conversation_id = _validated_conversation_id(
@@ -1398,6 +1470,7 @@ async def _run_once_owned(args: argparse.Namespace, store: ProfileStore) -> int:
         intent=intent,
         skill_name=args.skill,
         mcp_executable=args.mcp_host,
+        reasoning_effort=reasoning_effort,
     )
     config = load_engine_config(args.engine_config)
     # Both engines see the same Skill roots and the same user MCP servers.
@@ -2294,7 +2367,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         store = _load_store(args.config)
         from .provider_lease import profile_lease
         lease_id = str(getattr(args, "profile", "") or "")
-        if args.command == "profile" and args.profile_command in {"subscription", "discover-models", "test-model"}:
+        if args.command == "profile" and args.profile_command in {
+            "subscription", "discover-models", "test-model", "reasoning-efforts",
+        }:
             lease_id = str(getattr(args, "id", "") or lease_id or store.active_profile)
         elif args.command in {"run", "doctor"}:
             lease_id = lease_id or store.active_profile
@@ -2311,6 +2386,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     return asyncio.run(_models_command(args, store))
                 if args.profile_command == "test-model":
                     return asyncio.run(_test_model_command(args, store))
+                if args.profile_command == "reasoning-efforts":
+                    return asyncio.run(_reasoning_efforts_command(args, store))
                 from .credential_store import default_credential_store
 
                 return _profile_command(args, store, default_credential_store())

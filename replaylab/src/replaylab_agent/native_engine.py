@@ -212,6 +212,7 @@ class NativeAgentEngine:
             task_id=task_id,
             conversation_id=conversation_id,
             inherit_desktop_capabilities=self.config.inherit_desktop_capabilities,
+            reasoning_effort=request.reasoning_effort,
         )
         workspace, turn_root = context.new_turn_workspace()
         receipt_store = TaskReportStore(
@@ -575,6 +576,7 @@ class NativeAgentEngine:
                 session_meta=vendor.session_meta(context.profile,
                     inherit_desktop_capabilities=self.config.inherit_desktop_capabilities),
                 extra_mcp_servers=(),
+                **({"reasoning_effort": context.reasoning_effort} if context.reasoning_effort else {}),
             )
 
         def asked(answer: Any) -> Any:
@@ -927,6 +929,7 @@ class NativeAgentEngine:
                     attachments=attachments if first_turn else (),
                     path_attachments=path_attachments if first_turn else (),
                     keep_thread=True,
+                    **({"reasoning_effort": context.reasoning_effort} if context.reasoning_effort else {}),
                 )
                 result = await self._with_heartbeat(run, reporter)
                 text = str(result.text or "").strip()

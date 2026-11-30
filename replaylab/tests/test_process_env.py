@@ -429,6 +429,8 @@ def test_codebuddy_environment_is_profile_scoped_and_ignores_global_config(
     [
         ("copilot-acp", "copilot", "COPILOT_HOME"),
         ("gemini-acp", "gemini", "GEMINI_CLI_HOME"),
+        ("antigravity-acp", "antigravity", "HOME"),
+        ("deepseek-harness-acp", "deepseek-harness", "DSH_HOME"),
         ("kimi-acp", "kimi", "KIMI_CODE_HOME"),
         ("claude-code-acp", "claude", "CLAUDE_CONFIG_DIR"),
     ],
@@ -454,7 +456,7 @@ def test_other_subscription_vendor_state_is_profile_scoped(
     assert environment[environment_key] == str(expected)
     assert managed_vendor_profile_home(profile, environ=source) == expected
     assert not expected.exists()
-    if preset in {"gemini-acp", "kimi-acp"}:
+    if preset in {"gemini-acp", "kimi-acp", "antigravity-acp", "deepseek-harness-acp"}:
         assert environment["HOME"] == str(expected)
         assert environment["USERPROFILE"] == str(expected)
 
