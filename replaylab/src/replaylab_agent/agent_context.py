@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence
 from .errors import ConfigurationError
 from .events import default_task_event_root
 from .policy import (
+    LIVE_CAPTURE_TOOLS,
     EFFECTFUL_TOOLS,
     READ_ONLY_TOOLS,
     tool_admissible_at_effect_ceiling,
@@ -35,6 +36,7 @@ class ProviderContext:
     conversation_id: str = ""
     inherit_desktop_capabilities: bool = False
     reasoning_effort: str = ""
+    live_capture_only: bool = False
 
     @property
     def protocol(self) -> str:
@@ -129,8 +131,27 @@ def normalized_effects(effects: Sequence[str]) -> frozenset[str]:
     return frozenset(granted)
 
 
-def child_tool_grant(effects: Sequence[str]) -> frozenset[str]:
+def child_tool_grant(
+    effects: Sequence[str], *, live_capture_only: bool = False
+) -> frozenset[str]:
     """Expose Host capabilities permitted by this task's effect ceiling."""
+
+    if live_capture_only:
+        granted = normalized_effects(effects)
+        if "ui" in granted:
+            return frozenset(LIVE_CAPTURE_TOOLS)
+        return frozenset(
+            {
+                "get_live_capture_status",
+                "inspect_target_executable",
+                "check_injection_environment",
+                "inspect_target_windows",
+                "list_running_processes",
+                "get_injection_diagnostics",
+                "get_saved_injection_profile",
+                "list_saved_injection_profiles",
+            }
+        )
 
     granted = normalized_effects(effects)
     allowed = set(READ_ONLY_TOOLS)

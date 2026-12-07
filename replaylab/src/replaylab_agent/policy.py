@@ -20,6 +20,10 @@ AGENT_LOCAL_TOOLS = frozenset(
     {"list_bread_capabilities", "load_bread_skill", "invoke_bread_tool", "record_task_review"}
 )
 
+# These existing Host registrations are outside the task Agent's catalog.
+# Listing them here accounts for the complete Host manifest without granting them.
+NON_AGENT_HOST_TOOLS = frozenset({"diagnose_injection_failure"})
+
 # These are the small, typed first-party surface shown directly to an Agent.
 # The Host may retain other operations for existing UI/project integrations;
 # they remain discoverable on demand instead of filling every model turn.
@@ -30,9 +34,42 @@ CORE_DIRECT_TOOLS: tuple[str, ...] = (
     "get_mesh_uv_link",
     "capture_mesh_uv_evidence",
     "run_shader_effect_experiment",
+    "inspect_capture_content",
+    "get_capture_status",
     "get_current_renderdoc_context",
+    "get_replay_health",
+    "recover_replay",
     "get_application_ui_state",
     "control_application_ui",
+    "get_live_capture_status",
+    "request_live_frame_capture",
+    "inspect_target_executable",
+    "check_injection_environment",
+    "inspect_target_windows",
+    "get_saved_injection_profile",
+    "list_saved_injection_profiles",
+    "save_injection_profile",
+    "list_running_processes",
+    "get_injection_diagnostics",
+    "launch_and_inject_target",
+    "inject_into_process",
+    "start_global_hook",
+    "stop_global_hook",
+    "start_process_watcher",
+    "stop_process_watcher",
+    "discover_and_attach_targets",
+    "terminate_target_process",
+    "get_injection_trace",
+    "audit_target_detection_surface",
+    "register_vulkan_layer",
+    "run_local_command",
+    "get_proxy_injection_status",
+    "install_proxy_injection",
+    "remove_proxy_injection",
+    "get_ai_boost_status",
+    "set_ai_boost",
+    "get_injection_log",
+    "update_dsh_purge",
     "prepare_frame_render_flow",
     "get_frame_render_flow",
     "inspect_frame_render_stage",
@@ -44,6 +81,8 @@ CORE_DIRECT_TOOLS: tuple[str, ...] = (
     "inspect_event",
     "inspect_pixel_object",
     "inspect_shader",
+    "find_draws_by_resource",
+    "capture_draw_image",
     "get_bound_textures",
     "search_unpacked_assets",
     "read_unpacked_asset",
@@ -80,6 +119,12 @@ CORE_DIRECT_TOOLS: tuple[str, ...] = (
     "start_shader_workspace_live_edit",
     "stop_shader_workspace_live_edit",
     "rollback_shader_workspace_shared_resource",
+    "begin_unity_restoration",
+    "get_unity_restoration_status",
+    "bind_unity_restoration",
+    "check_unity_restoration",
+    "render_unity_restoration",
+    "review_unity_restoration",
 )
 
 # Only a stable display order. The model decides which tool is useful.
@@ -88,7 +133,6 @@ CORE_TOOL_PRIORITY: tuple[str, ...] = (
     "list_bread_capabilities",
     "load_bread_skill",
     "invoke_bread_tool",
-    "ask_user",
     "record_task_review",
 )
 
@@ -110,6 +154,35 @@ def ordered_tool_names(tool_names: Iterable[str]) -> list[str]:
     return ordered
 
 
+LIVE_CAPTURE_TOOLS = frozenset({
+    "get_live_capture_status",
+    "request_live_frame_capture",
+    "inspect_target_executable",
+    "check_injection_environment",
+    "inspect_target_windows",
+    "get_saved_injection_profile",
+    "list_saved_injection_profiles",
+    "save_injection_profile",
+    "list_running_processes",
+    "get_injection_diagnostics",
+    "launch_and_inject_target",
+    "inject_into_process",
+    "start_global_hook",
+    "stop_global_hook",
+    "start_process_watcher",
+    "stop_process_watcher",
+    "discover_and_attach_targets",
+    "terminate_target_process",
+    "get_injection_trace",
+    "audit_target_detection_surface",
+    "run_local_command",
+    "register_vulkan_layer",
+    "install_proxy_injection",
+    "remove_proxy_injection",
+    "get_proxy_injection_status",
+    "get_injection_log",
+})
+
 READ_ONLY_TOOLS = frozenset(
     {
         "review_unity_view_evidence",
@@ -124,7 +197,25 @@ READ_ONLY_TOOLS = frozenset(
         "get_host_runtime_status",
         "get_current_renderdoc_context",
         "get_application_ui_state",
-        "prepare_frame_render_flow",
+        "get_live_capture_status",
+        "inspect_target_executable",
+        "check_injection_environment",
+        "inspect_target_windows",
+        "get_saved_injection_profile",
+        "list_saved_injection_profiles",
+        "list_running_processes",
+        "get_injection_diagnostics",
+        # Reads the target's injection progress channel and visible dialogs; never mutates.
+        "get_injection_trace",
+        # Read-only module/export/import-table/string/environment audit of a target.
+        "audit_target_detection_surface",
+        # Inspect whether a previously installed proxy is still in place.
+        "get_proxy_injection_status",
+        # Reads the boost switch and the local dsh-purge status; never mutates.
+        "get_ai_boost_status",
+        # Append-only injection history; read-only.
+        "get_injection_log",
+            "prepare_frame_render_flow",
         "get_frame_render_flow",
         "validate_frame_render_flow",
         "inspect_frame_render_stage",
@@ -203,6 +294,7 @@ READ_ONLY_TOOLS = frozenset(
         "analyze_lighting",
         "get_draw_calls",
         "get_frame_summary",
+    "inspect_capture_content",
         "get_draw_call_details",
         "get_pipeline_state",
         "get_bound_textures",
@@ -333,6 +425,34 @@ EFFECTFUL_TOOLS = frozenset(
         "record_shader_resource_naming_review",
         "show_shader_workspace_source",
         "control_application_ui",
+        "request_live_frame_capture",
+        "save_injection_profile",
+        "launch_and_inject_target",
+        "inject_into_process",
+        "start_global_hook",
+        "stop_global_hook",
+        "start_process_watcher",
+        "stop_process_watcher",
+        "discover_and_attach_targets",
+        "terminate_target_process",
+        # Runs an operator-authored helper when no built-in route covers the target.
+        "run_local_command",
+        # Non-blocking command lifecycle. Same authority as run_local_command:
+        # they start, poll, stop and release the very same kind of child process,
+        # so they must be declared here or the grant filter silently drops them.
+        "start_local_command",
+        "poll_local_command",
+        "stop_local_command",
+        "cleanup_local_commands",
+        # Registers/unregisters the Vulkan implicit layer in the user/machine hive.
+        "register_vulkan_layer",
+        # Installs/removes a local graphics proxy used by the game loader itself.
+        "install_proxy_injection",
+        "remove_proxy_injection",
+        # Persists the AI boost switch read by the next Agent prompt.
+        "set_ai_boost",
+        # Downloads and installs the published dsh-purge release.
+        "update_dsh_purge",
         "write_restoration_document",
         "open_restoration_document",
         "export_unity_volume_texture",
@@ -536,6 +656,26 @@ TOOL_EFFECTS: dict[str, frozenset[str]] = {
     "show_shader_workspace_source": frozenset({"ui"}),
     # Normal application controls can save documents, change replay or project settings.
     "control_application_ui": frozenset({"ui", "replay", "workspace", "project"}),
+    "request_live_frame_capture": frozenset({"ui"}),
+    "save_injection_profile": frozenset({"ui"}),
+    "launch_and_inject_target": frozenset({"ui"}),
+    "inject_into_process": frozenset({"ui"}),
+    "start_global_hook": frozenset({"ui"}),
+    "stop_global_hook": frozenset({"ui"}),
+    "start_process_watcher": frozenset({"ui"}),
+    "stop_process_watcher": frozenset({"ui"}),
+    "discover_and_attach_targets": frozenset({"ui"}),
+    "terminate_target_process": frozenset({"ui"}),
+    "run_local_command": frozenset({"workspace", "ui"}),
+    "start_local_command": frozenset({"workspace", "ui"}),
+    "poll_local_command": frozenset({"workspace", "ui"}),
+    "stop_local_command": frozenset({"workspace", "ui"}),
+    "cleanup_local_commands": frozenset({"workspace", "ui"}),
+    "register_vulkan_layer": frozenset({"ui"}),
+    "install_proxy_injection": frozenset({"ui"}),
+    "remove_proxy_injection": frozenset({"ui"}),
+    "set_ai_boost": frozenset({"ui"}),
+    "update_dsh_purge": frozenset({"ui"}),
     "publish_frame_render_flow": frozenset({"ui", "workspace"}),
     **{
         name: frozenset({"replay"})
@@ -634,16 +774,22 @@ def tool_effects(name: str) -> frozenset[str]:
 
 
 def validate_registered_tool_effect_manifest(names: Iterable[str]) -> frozenset[str]:
-    """Fail closed when a first-party tool lacks an explicit declaration."""
+    """Validate the complete Host manifest and return its Agent tool names."""
 
     registered = frozenset(str(name or "").strip() for name in names) - AGENT_LOCAL_TOOLS
     if "" in registered:
         raise PolicyError("registered first-party tool manifest contains an empty id")
     explicit_effects = frozenset(TOOL_EFFECTS)
     declared = READ_ONLY_TOOLS | EFFECTFUL_TOOLS | explicit_effects
+    non_agent_conflicts = NON_AGENT_HOST_TOOLS & (declared | AGENT_LOCAL_TOOLS)
+    if non_agent_conflicts:
+        raise PolicyError(
+            "non-Agent Host tools cannot be declared as Agent tools: "
+            + ", ".join(sorted(non_agent_conflicts))
+        )
     conflicts = READ_ONLY_TOOLS & (EFFECTFUL_TOOLS | explicit_effects)
-    missing_effects = registered - READ_ONLY_TOOLS - explicit_effects
-    stale_declarations = declared - registered
+    missing_effects = registered - NON_AGENT_HOST_TOOLS - READ_ONLY_TOOLS - explicit_effects
+    stale_declarations = (declared | NON_AGENT_HOST_TOOLS) - registered
     missing_markers = explicit_effects - EFFECTFUL_TOOLS
     missing_mappings = EFFECTFUL_TOOLS - explicit_effects
     if conflicts:
@@ -671,7 +817,7 @@ def validate_registered_tool_effect_manifest(names: Iterable[str]) -> frozenset[
             "registered first-party tools are marked effectful without effect mappings: "
             + ", ".join(sorted(missing_mappings))
         )
-    return registered
+    return registered - NON_AGENT_HOST_TOOLS
 
 
 def tool_effects_are_host_known(name: str) -> bool:
@@ -695,6 +841,8 @@ def tool_effect_variants(name: str) -> tuple[frozenset[str], ...]:
     """
 
     tool = str(name or "").strip()
+    if tool in NON_AGENT_HOST_TOOLS:
+        return ()
     if tool == "finish_shader_workspace_organization":
         return tuple(frozenset({"workspace", *extras}) for extras in
                      ((), ("ui",), ("replay", "project"), ("ui", "replay", "project")))
@@ -742,6 +890,8 @@ def _effect_flag(
 
 def tool_call_effects(name: str, arguments: dict[str, Any]) -> frozenset[str]:
     tool = str(name or "").strip()
+    if tool in NON_AGENT_HOST_TOOLS:
+        raise PolicyError(f"{tool} is outside the Agent task catalog")
     if tool == "finish_shader_workspace_organization":
         effects = {"workspace"}
         apply = _effect_flag(arguments, "apply_shared_resource", "applySharedResource", False)
@@ -785,6 +935,8 @@ __all__ = [
     "CORE_DIRECT_TOOLS",
     "CORE_TOOL_PRIORITY",
     "EFFECTFUL_TOOLS",
+    "LIVE_CAPTURE_TOOLS",
+    "NON_AGENT_HOST_TOOLS",
     "READ_ONLY_TOOLS",
     "TOOL_EFFECTS",
     "WORKFLOW_EFFECTS",

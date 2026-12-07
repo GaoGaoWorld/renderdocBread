@@ -33,7 +33,7 @@ $deploymentOwnedNames = @(
     $runtimeManifestName,
     $deploymentMarkerName
 )
-$qrenderdocExecutableNames = @("RenderDocBread.exe", "qrenderdoc.exe", "q_render_soco_doc.exe")
+$qrenderdocExecutableNames = @("RdcBread.exe", "RdcBread.exe", "qrenderdoc.exe", "q_render_soco_doc.exe")
 
 function Get-Sha256Hex {
     param([Parameter(Mandatory = $true)][string]$LiteralPath)
@@ -227,7 +227,7 @@ function Get-ValidatedRuntimeOutput {
     $version = [string]$versionValue
 
     if ($manifest.PSObject.Properties["layout"] -and $manifest.layout -eq "onedir") {
-        throw "Shared portable Host files are staged by Build-RenderDocBread.ps1. Build without -PortableHosts for Development deployment."
+        throw "Shared portable Host files are staged by Build-BreadUltra.ps1. Build without -PortableHosts for Development deployment."
     }
     $ownedFiles = @(Get-RequiredJsonProperty $manifest "ownedFiles" "ReplayLab runtime manifest")
     Assert-ExactFileNames $ownedFiles $runtimeOwnedNames "ReplayLab runtime manifest ownedFiles"

@@ -1,4 +1,4 @@
-"""Run a copied current RenderDocBread binary in a private diagnostic profile.
+"""Run a copied current BreadUltra binary in a private diagnostic profile.
 
 The parent owns one Popen handle and one optional Frida attachment. It never attaches to,
 terminates or modifies an existing application. All writable paths are below this worktree.
@@ -99,7 +99,7 @@ class AuditRun:
         self.receipt['nativeBinaries'] = [
             {'path': str(self.runtime / name),
              'sha256': hashlib.sha256((self.runtime / name).read_bytes()).hexdigest()}
-            for name in ('RenderDocBread.exe', 'renderdoc.dll')]
+            for name in ('BreadUltra.exe', 'renderdoc.dll')]
         config = {'rdocConfigData': 1, 'Analytics_TotalOptOut': True,
                   'CheckUpdate_AllowChecks': False, 'Tips_HasSeenFirst': True,
                   'AlwaysLoad_Extensions': [], 'AlwaysReplayLocally': True}
@@ -140,7 +140,7 @@ class AuditRun:
             context = read_json(ROOT / 'output' / 'baseline-identity' / 'get_current_renderdoc_context.json')
             capture_path = context['capture']['path']
         self.receipt['capturePath'] = capture_path
-        command = [str(self.runtime / 'RenderDocBread.exe'), capture_path,
+        command = [str(self.runtime / 'BreadUltra.exe'), capture_path,
                    '--ui-python', str(ROOT / 'util' / 'perf' / 'replay_audit_ui.py')]
         self.stdout = (self.directory / 'stdout.log').open('wb')
         self.stderr = (self.directory / 'stderr.log').open('wb')

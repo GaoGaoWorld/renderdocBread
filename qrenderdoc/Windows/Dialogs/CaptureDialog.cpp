@@ -23,11 +23,26 @@
  ******************************************************************************/
 
 #include "CaptureDialog.h"
+#include <QDesktopServices>
+#include <QDialog>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSaveFile>
+#include <QSettings>
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
 #include <QStandardPaths>
+#include <QTableWidget>
+#include <QUrl>
+#include <QVBoxLayout>
 #include "Code/QRDUtils.h"
 #include "Code/qprocessinfo.h"
 #include "Windows/Dialogs/EnvironmentEditor.h"
@@ -817,7 +832,7 @@ void CaptureDialog::on_toggleGlobal_clicked()
     {
       QMessageBox::StandardButton res = RDDialog::question(
           this, tr("Restart as admin?"),
-          tr("RenderDoc needs to restart with administrator privileges. Restart?"),
+          tr("BreadUltra needs to restart with administrator privileges. Restart?"),
           RDDialog::YesNoCancel);
 
       if(res == QMessageBox::Yes)
@@ -942,6 +957,488 @@ void CaptureDialog::on_loadSettings_clicked()
 void CaptureDialog::on_loadLastCapture_clicked()
 {
   LoadSettings(mostRecentFilename());
+}
+
+static QString LiveCaptureProfilesFilePath()
+{
+  QString overridePath =
+      QString::fromUtf8(qgetenv("REPLAYLAB_LIVE_CAPTURE_PROFILES_PATH")).trimmed();
+  if(!overridePath.isEmpty())
+    return overridePath;
+
+  QString appData = QString::fromUtf8(qgetenv("APPDATA")).trimmed();
+  if(!appData.isEmpty())
+    return QDir(appData).filePath(QStringLiteral("ReplayLab/live_capture_profiles.json"));
+
+  QString configDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+  return QDir(configDir).filePath(QStringLiteral("ReplayLab/live_capture_profiles.json"));
+}
+
+static QJsonObject LoadLiveCaptureProfilesStore(const QString &filePath)
+{
+  QFile file(filePath);
+  if(!file.exists() || !file.open(QIODevice::ReadOnly | QIODevice::Text))
+    return QJsonObject();
+
+  QJsonParseError err;
+  QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &err);
+  if(err.error != QJsonParseError::NoError || !doc.isObject())
+    return QJsonObject();
+
+  return doc.object();
+}
+
+static bool SaveLiveCaptureProfilesStore(const QString &filePath, const QJsonObject &store)
+{
+  QFileInfo info(filePath);
+  QDir().mkpath(info.absolutePath());
+  QSaveFile out(filePath);
+  if(!out.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+    return false;
+
+  QJsonDocument doc(store);
+  out.write(doc.toJson(QJsonDocument::Indented));
+  return out.commit();
+}
+
+void CaptureDialog::on_savedProfiles_clicked()
+{
+  const QString configPath = LiveCaptureProfilesFilePath();
+
+  QDialog dlg(this);
+  dlg.setWindowTitle(tr("Saved Injection Profiles"));
+  dlg.resize(840, 500);
+
+  QVBoxLayout *root = new QVBoxLayout(&dlg);
+
+  QLabel *pathLabel =
+      new QLabel(tr("Configuration file: %1").arg(QDir::toNativeSeparators(configPath)), &dlg);
+  pathLabel->setWordWrap(true);
+  pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  root->addWidget(pathLabel);
+
+  QTableWidget *table = new QTableWidget(0, 5, &dlg);
+  table->setHorizontalHeaderLabels(QStringList() << tr("Executable") << tr("Preferred Method")
+                                                 << tr("APIs") << tr("Admin") << tr("Updated"));
+  table->setSelectionBehavior(QAbstractItemView::SelectRows);
+  table->setSelectionMode(QAbstractItemView::SingleSelection);
+  table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  table->setAlternatingRowColors(true);
+  table->horizontalHeader()->setStretchLastSection(true);
+  table->verticalHeader()->setVisible(false);
+  root->addWidget(table, 3);
+
+  QPlainTextEdit *details = new QPlainTextEdit(&dlg);
+  details->setReadOnly(true);
+  details->setMaximumHeight(150);
+  details->setPlaceholderText(tr("Select a saved game profile to inspect its strategy details."));
+  root->addWidget(details, 1);
+
+  QHBoxLayout *btnRow = new QHBoxLayout();
+  QPushButton *loadBtn = new QPushButton(tr("Load into Launch Form"), &dlg);
+  QPushButton *deleteBtn = new QPushButton(tr("Delete Selected"), &dlg);
+  QPushButton *openFolderBtn = new QPushButton(tr("Open Config Folder"), &dlg);
+  QPushButton *refreshBtn = new QPushButton(tr("Refresh"), &dlg);
+  QPushButton *closeBtn = new QPushButton(tr("Close"), &dlg);
+  loadBtn->setEnabled(false);
+  deleteBtn->setEnabled(false);
+  btnRow->addWidget(loadBtn);
+  btnRow->addWidget(deleteBtn);
+  btnRow->addWidget(openFolderBtn);
+  btnRow->addWidget(refreshBtn);
+  btnRow->addStretch(1);
+  btnRow->addWidget(closeBtn);
+  root->addLayout(btnRow);
+
+  QJsonObject store;
+  QStringList rowKeys;
+
+  auto populateTable = [&]() {
+    store = LoadLiveCaptureProfilesStore(configPath);
+    QJsonObject profiles = store.value(QStringLiteral("profiles")).toObject();
+    rowKeys = profiles.keys();
+    std::sort(rowKeys.begin(), rowKeys.end(), [&](const QString &a, const QString &b) {
+      QString ua = profiles.value(a).toObject().value(QStringLiteral("updated_at")).toString();
+      QString ub = profiles.value(b).toObject().value(QStringLiteral("updated_at")).toString();
+      return ua > ub;
+    });
+
+    table->setRowCount(rowKeys.size());
+    for(int i = 0; i < rowKeys.size(); ++i)
+    {
+      QJsonObject entry = profiles.value(rowKeys[i]).toObject();
+      QString exeName = entry.value(QStringLiteral("exe_name")).toString();
+      QString exePath = entry.value(QStringLiteral("exe_path")).toString();
+      if(exeName.isEmpty())
+        exeName = QFileInfo(exePath).fileName();
+
+      QJsonObject pref = entry.value(QStringLiteral("preferred_strategy")).toObject();
+      QString methodSummary = tr("(none verified)");
+      if(!pref.isEmpty())
+      {
+        QString action = pref.value(QStringLiteral("action")).toString();
+        QString method = pref.value(QStringLiteral("inject_method")).toString();
+        QString hookMode = pref.value(QStringLiteral("hook_mode")).toString();
+        QStringList parts;
+        if(!action.isEmpty())
+          parts << action;
+        if(!method.isEmpty() && method != QStringLiteral("auto"))
+          parts << method;
+        if(!hookMode.isEmpty())
+          parts << hookMode;
+        methodSummary = parts.isEmpty() ? QStringLiteral("auto") : parts.join(QStringLiteral(" / "));
+      }
+
+      QStringList apis;
+      for(const QJsonValue &v : entry.value(QStringLiteral("detected_apis")).toArray())
+        apis << v.toString();
+
+      QString adminText = entry.value(QStringLiteral("requires_admin")).toBool() ? tr("Yes") : tr("No");
+      QString updated = entry.value(QStringLiteral("updated_at")).toString();
+
+      table->setItem(i, 0, new QTableWidgetItem(exeName));
+      table->setItem(i, 1, new QTableWidgetItem(methodSummary));
+      table->setItem(i, 2, new QTableWidgetItem(apis.join(QStringLiteral(", "))));
+      table->setItem(i, 3, new QTableWidgetItem(adminText));
+      table->setItem(i, 4, new QTableWidgetItem(updated));
+    }
+
+    table->resizeColumnsToContents();
+    details->clear();
+    loadBtn->setEnabled(false);
+    deleteBtn->setEnabled(false);
+
+    if(rowKeys.isEmpty())
+      details->setPlainText(
+          tr("No saved game injection profiles found yet. Once Bread AI completes a live capture "
+             "injection, verified strategies are automatically stored here for priority reuse."));
+  };
+
+  auto updateDetails = [&]() {
+    int row = table->currentRow();
+    bool valid = (row >= 0 && row < rowKeys.size());
+    loadBtn->setEnabled(valid);
+    deleteBtn->setEnabled(valid);
+    if(!valid)
+    {
+      details->clear();
+      return;
+    }
+
+    QJsonObject entry = store.value(QStringLiteral("profiles")).toObject().value(rowKeys[row]).toObject();
+    QJsonObject pref = entry.value(QStringLiteral("preferred_strategy")).toObject();
+    QStringList lines;
+    lines << tr("Executable: %1").arg(entry.value(QStringLiteral("exe_path")).toString());
+    if(!pref.isEmpty())
+    {
+      QString launcher = pref.value(QStringLiteral("launcher_path")).toString();
+      if(!launcher.isEmpty())
+        lines << tr("Launcher: %1").arg(launcher);
+      QString workDir = pref.value(QStringLiteral("working_dir")).toString();
+      if(!workDir.isEmpty())
+        lines << tr("Working Directory: %1").arg(workDir);
+      QString cmdLine = pref.value(QStringLiteral("cmd_line")).toString();
+      if(!cmdLine.isEmpty())
+        lines << tr("Command-line Arguments: %1").arg(cmdLine);
+      lines << tr("Inject Method: %1 | Action: %2")
+                   .arg(pref.value(QStringLiteral("inject_method")).toString())
+                   .arg(pref.value(QStringLiteral("action")).toString());
+      QString notes = pref.value(QStringLiteral("notes")).toString();
+      if(!notes.isEmpty())
+        lines << tr("Notes: %1").arg(notes);
+    }
+    int workingCount = entry.value(QStringLiteral("working_strategies")).toArray().size();
+    int failedCount = entry.value(QStringLiteral("failed_strategies")).toArray().size();
+    lines << tr("Recorded strategies: %1 working, %2 failed").arg(workingCount).arg(failedCount);
+    details->setPlainText(lines.join(QLatin1Char('\n')));
+  };
+
+  QObject::connect(table, &QTableWidget::itemSelectionChanged, updateDetails);
+  QObject::connect(refreshBtn, &QPushButton::clicked, populateTable);
+  QObject::connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+  QObject::connect(openFolderBtn, &QPushButton::clicked, [&]() {
+    QFileInfo info(configPath);
+    QDir().mkpath(info.absolutePath());
+    QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));
+  });
+
+  QObject::connect(deleteBtn, &QPushButton::clicked, [&]() {
+    int row = table->currentRow();
+    if(row < 0 || row >= rowKeys.size())
+      return;
+    QString key = rowKeys[row];
+    QJsonObject profiles = store.value(QStringLiteral("profiles")).toObject();
+    profiles.remove(key);
+    store.insert(QStringLiteral("profiles"), profiles);
+    if(!SaveLiveCaptureProfilesStore(configPath, store))
+    {
+      RDDialog::critical(&dlg, tr("Error saving profiles"),
+                         tr("Could not update %1.").arg(QDir::toNativeSeparators(configPath)));
+      return;
+    }
+    populateTable();
+  });
+
+  auto applySelectedProfile = [&]() {
+    int row = table->currentRow();
+    if(row < 0 || row >= rowKeys.size())
+      return;
+    QJsonObject entry = store.value(QStringLiteral("profiles")).toObject().value(rowKeys[row]).toObject();
+    QJsonObject pref = entry.value(QStringLiteral("preferred_strategy")).toObject();
+
+    CaptureSettings settings = Settings();
+    settings.inject = false;
+    QString targetExe = entry.value(QStringLiteral("exe_path")).toString();
+    QString launcher = pref.value(QStringLiteral("launcher_path")).toString();
+    settings.executable = !launcher.isEmpty() ? launcher : targetExe;
+    settings.workingDir = pref.value(QStringLiteral("working_dir")).toString();
+    if(settings.workingDir.isEmpty() && !settings.executable.isEmpty())
+      settings.workingDir = QFileInfo(settings.executable).absolutePath();
+    settings.commandLine =
+        !launcher.isEmpty() ? pref.value(QStringLiteral("launcher_args")).toString()
+                            : pref.value(QStringLiteral("cmd_line")).toString();
+
+    QJsonObject opts = pref.value(QStringLiteral("capture_options")).toObject();
+    if(opts.contains(QStringLiteral("hook_into_children")))
+      settings.options.hookIntoChildren = opts.value(QStringLiteral("hook_into_children")).toBool();
+    if(opts.contains(QStringLiteral("allow_fullscreen")))
+      settings.options.allowFullscreen = opts.value(QStringLiteral("allow_fullscreen")).toBool();
+    if(opts.contains(QStringLiteral("allow_vsync")))
+      settings.options.allowVSync = opts.value(QStringLiteral("allow_vsync")).toBool();
+    if(opts.contains(QStringLiteral("api_validation")))
+      settings.options.apiValidation = opts.value(QStringLiteral("api_validation")).toBool();
+    if(opts.contains(QStringLiteral("capture_callstacks")))
+      settings.options.captureCallstacks = opts.value(QStringLiteral("capture_callstacks")).toBool();
+    if(opts.contains(QStringLiteral("ref_all_resources")))
+      settings.options.refAllResources = opts.value(QStringLiteral("ref_all_resources")).toBool();
+    if(opts.contains(QStringLiteral("capture_all_cmd_lists")))
+      settings.options.captureAllCmdLists = opts.value(QStringLiteral("capture_all_cmd_lists")).toBool();
+    if(opts.contains(QStringLiteral("verify_buffer_access")))
+      settings.options.verifyBufferAccess = opts.value(QStringLiteral("verify_buffer_access")).toBool();
+    if(opts.contains(QStringLiteral("delay_for_debugger")))
+      settings.options.delayForDebugger = (uint32_t)opts.value(QStringLiteral("delay_for_debugger")).toInt();
+    if(opts.contains(QStringLiteral("soft_memory_limit")))
+      settings.options.softMemoryLimit = (uint32_t)opts.value(QStringLiteral("soft_memory_limit")).toInt();
+
+    QString injectMethod = pref.value(QStringLiteral("inject_method")).toString().trimmed();
+    if(!injectMethod.isEmpty())
+    {
+      SDObject *setting = RENDERDOC_SetConfigSetting("Inject_Method");
+      if(setting)
+        setting->data.str = injectMethod.toUtf8().data();
+    }
+
+    settings.autoStart = false;
+    SetSettings(settings);
+    dlg.accept();
+  };
+
+  QObject::connect(loadBtn, &QPushButton::clicked, applySelectedProfile);
+  QObject::connect(table, &QTableWidget::cellDoubleClicked,
+                   [&](int, int) { applySelectedProfile(); });
+
+  populateTable();
+  RDDialog::show(&dlg);
+}
+
+void CaptureDialog::on_checkEnvironment_clicked()
+{
+  QStringList report;
+  const bool isAdmin = IsRunningAsAdmin();
+  report << tr("=== Privilege Status ===");
+  if(isAdmin)
+    report << tr("BreadUltra is running with Administrator privileges.");
+  else
+    report << tr("BreadUltra is running without Administrator privileges. If the game or launcher "
+                 "runs elevated, Win32 error 5 (ACCESS_DENIED) / UIPI may block injection.");
+
+  // Scan running processes for known conflicting graphics overlays/hooks.
+  const QStringList knownOverlayExes = {
+      QStringLiteral("rtss.exe"),        QStringLiteral("rtsshooksloader64.exe"), QStringLiteral("msiafterburner.exe"),
+      QStringLiteral("nvidia overlay.exe"), QStringLiteral("nvsphelper64.exe"),   QStringLiteral("nvidia share.exe"),
+      QStringLiteral("gameoverlayui.exe"),  QStringLiteral("gameoverlayui64.exe"), QStringLiteral("discord.exe"),
+      QStringLiteral("obs64.exe"),          QStringLiteral("obs32.exe"),           QStringLiteral("overwolf.exe"),
+      QStringLiteral("nahimicsvc64.exe"),   QStringLiteral("nahimicsvc32.exe"),    QStringLiteral("bdcam.exe"),
+      QStringLiteral("fraps.exe"),          QStringLiteral("medal.exe"),           QStringLiteral("presentmon.exe"),
+      QStringLiteral("specialk.exe"),       QStringLiteral("skif.exe"),            QStringLiteral("fpsmonitor.exe"),
+  };
+
+  QStringList foundOverlays;
+  QProcessList processes = QProcessInfo::enumerate();
+  for(const QProcessInfo &proc : processes)
+  {
+    QString lower = proc.name().toLower();
+    if(knownOverlayExes.contains(lower))
+      foundOverlays << QFormatStr("%1 (PID %2)").arg(proc.name()).arg(proc.pid());
+  }
+
+  report << QString();
+  report << tr("=== Conflicting Overlays / Hooks ===");
+  if(foundOverlays.isEmpty())
+  {
+    report << tr("No common conflicting overlay processes detected.");
+  }
+  else
+  {
+    report << tr("Detected running processes that may conflict with graphics capture hooks:");
+    for(const QString &item : foundOverlays)
+      report << QFormatStr("  - %1").arg(item);
+    report << tr("Recommendation: close or temporarily disable these overlays if injection fails "
+                 "or the game crashes on startup.");
+  }
+
+#if defined(Q_OS_WIN)
+  report << QString();
+  report << tr("=== Windows Vulkan Implicit Layers ===");
+  QStringList thirdPartyLayers;
+  bool rdcLayerActive = false;
+  const QStringList regPaths = {
+      QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Khronos\\Vulkan\\ImplicitLayers"),
+      QStringLiteral("HKEY_CURRENT_USER\\SOFTWARE\\Khronos\\Vulkan\\ImplicitLayers"),
+  };
+  for(const QString &regPath : regPaths)
+  {
+    QSettings reg(regPath, QSettings::NativeFormat);
+    for(const QString &key : reg.childKeys())
+    {
+      if(reg.value(key, 1).toInt() != 0)
+        continue;
+      QString lowerKey = key.toLower();
+      if(lowerKey.contains(QStringLiteral("BreadCapture.json")) || lowerKey.contains(QStringLiteral("BreadCore.json")) ||
+         lowerKey.contains(QStringLiteral("renderdoc.json")))
+      {
+        rdcLayerActive = true;
+      }
+      else
+      {
+        thirdPartyLayers << key;
+      }
+    }
+  }
+  report << (rdcLayerActive ? tr("BreadUltra Vulkan capture layer is registered and enabled.")
+                            : tr("BreadUltra Vulkan capture layer is not enabled in the registry."));
+  if(thirdPartyLayers.isEmpty())
+  {
+    report << tr("No enabled third-party Vulkan implicit layers detected.");
+  }
+  else
+  {
+    report << tr("Enabled third-party Vulkan implicit layers (%1):").arg(thirdPartyLayers.size());
+    for(const QString &layer : thirdPartyLayers)
+      report << QFormatStr("  - %1").arg(layer);
+  }
+#endif
+
+  QString exePath = ui->exePath->text().trimmed();
+  bool isUnrealTarget = false;
+  bool isUnityTarget = false;
+  if(!exePath.isEmpty())
+  {
+    QFileInfo exeInfo(exePath);
+    QDir exeDir = exeInfo.absoluteDir();
+    report << QString();
+    report << tr("=== Target Directory Check ===");
+    report << tr("Target: %1").arg(QDir::toNativeSeparators(exePath));
+
+    QStringList proxyMatches;
+    const QStringList proxyFilters = {QStringLiteral("dxgi.dll"),     QStringLiteral("d3d11.dll"),    QStringLiteral("d3d12.dll"),
+                                      QStringLiteral("d3d9.dll"),     QStringLiteral("opengl32.dll"), QStringLiteral("vulkan-1.dll"),
+                                      QStringLiteral("reshade*.dll"), QStringLiteral("specialk*.dll")};
+    if(exeDir.exists())
+    {
+      for(const QString &f : exeDir.entryList(proxyFilters, QDir::Files))
+        proxyMatches << f;
+      isUnityTarget = exeDir.exists(QStringLiteral("UnityPlayer.dll"));
+    }
+
+    QString lowerExe = exePath.toLower();
+    isUnrealTarget = lowerExe.contains(QStringLiteral("-win64-shipping.exe")) ||
+                     lowerExe.contains(QStringLiteral("\\binaries\\win64\\")) ||
+                     lowerExe.contains(QStringLiteral("/binaries/win64/"));
+
+    if(proxyMatches.isEmpty())
+    {
+      report << tr("No local graphics proxy DLLs (such as ReShade or Special K) detected beside "
+                   "the executable.");
+    }
+    else
+    {
+      report << tr("Local graphics proxy DLL(s) detected beside the executable: %1")
+                    .arg(proxyMatches.join(QStringLiteral(", ")));
+      report << tr("Recommendation: temporarily move or disable local proxy DLLs if capture hooks "
+                   "are blocked or shadowed.");
+    }
+
+    if(isUnrealTarget)
+      report << tr("Unreal Engine target detected. If DX12 capture is unstable, try diagnostic "
+                   "arguments: -dx11 -windowed -nohmd");
+    else if(isUnityTarget)
+      report << tr("Unity target detected. Standard diagnostic arguments: -force-d3d11 "
+                   "-screen-fullscreen 0");
+  }
+
+  QDialog dlg(this);
+  dlg.setWindowTitle(tr("Capture Environment Check"));
+  dlg.resize(740, 460);
+
+  QVBoxLayout *root = new QVBoxLayout(&dlg);
+  QPlainTextEdit *output = new QPlainTextEdit(&dlg);
+  output->setReadOnly(true);
+  output->setPlainText(report.join(QLatin1Char('\n')));
+  root->addWidget(output, 1);
+
+  QHBoxLayout *btnRow = new QHBoxLayout();
+  if(!isAdmin)
+  {
+    QPushButton *elevateBtn = new QPushButton(tr("Restart as Administrator"), &dlg);
+    QObject::connect(elevateBtn, &QPushButton::clicked, [&]() {
+      QString capfile = QDir::temp().absoluteFilePath(QStringLiteral("elevate.cap"));
+      bool wasChecked = ui->AutoStart->isChecked();
+      ui->AutoStart->setChecked(false);
+      SaveSettings(capfile);
+      ui->AutoStart->setChecked(wasChecked);
+      m_Ctx.Config().Save();
+      if(RunProcessAsAdmin(qApp->applicationFilePath(), QStringList() << capfile))
+      {
+        dlg.accept();
+        m_Ctx.Config().Close();
+        m_Ctx.GetMainWindow()->Widget()->close();
+      }
+    });
+    btnRow->addWidget(elevateBtn);
+  }
+
+  if(!exePath.isEmpty())
+  {
+    QString suggestedFlags = isUnityTarget ? QStringLiteral("-force-d3d11 -screen-fullscreen 0")
+                                           : QStringLiteral("-dx11 -windowed -nohmd");
+    QPushButton *appendFlagsBtn =
+        new QPushButton(tr("Append Diagnostic Flags (%1)").arg(suggestedFlags), &dlg);
+    QObject::connect(appendFlagsBtn, &QPushButton::clicked, [&]() {
+      QString current = ui->cmdline->text().trimmed();
+      for(const QString &flag : suggestedFlags.split(QLatin1Char(' '), QString::SkipEmptyParts))
+      {
+        if(!current.contains(flag, Qt::CaseInsensitive))
+        {
+          if(!current.isEmpty())
+            current += QLatin1Char(' ');
+          current += flag;
+        }
+      }
+      ui->cmdline->setText(current);
+      appendFlagsBtn->setEnabled(false);
+    });
+    btnRow->addWidget(appendFlagsBtn);
+  }
+
+  btnRow->addStretch(1);
+  QPushButton *closeBtn = new QPushButton(tr("Close"), &dlg);
+  QObject::connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+  btnRow->addWidget(closeBtn);
+  root->addLayout(btnRow);
+
+  RDDialog::show(&dlg);
 }
 
 void CaptureDialog::on_launch_clicked()
@@ -1181,7 +1678,7 @@ void CaptureDialog::UpdateGlobalHook()
     QString text = tr("Global hooking is risky!\nBe sure you know what you're doing.");
 
     if(ui->toggleGlobal->isChecked())
-      text += tr("\nEmergency restore @ %TEMP%\\RenderDoc_RestoreGlobalHook.reg");
+      text += tr("\nEmergency restore @ %TEMP%\\Rdc_RestoreGlobalHook.reg");
 
     ui->globalLabel->setText(text);
   }

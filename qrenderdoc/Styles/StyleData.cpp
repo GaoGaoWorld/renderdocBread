@@ -39,13 +39,13 @@ const ThemeDescriptor availStyles[] = {
     ThemeDescriptor(
         lit("RDLight"), QT_TRANSLATE_NOOP("RDStyle", "Light"),
         QT_TRANSLATE_NOOP(
-            "RDStyle", "Light: Cross-platform custom RenderDoc dark theme (black-on-white)."),
+            "RDStyle", "Light: Cross-platform custom BreadUltra dark theme (black-on-white)."),
         []() { return new RDStyle(RDStyle::Light); }),
 
     ThemeDescriptor(
         lit("RDDark"), QT_TRANSLATE_NOOP("RDStyle", "Dark"),
         QT_TRANSLATE_NOOP(
-            "RDStyle", "Dark: Cross-platform custom RenderDoc dark theme (white-on-black)."),
+            "RDStyle", "Dark: Cross-platform custom BreadUltra dark theme (white-on-black)."),
         []() { return new RDStyle(RDStyle::Dark); }),
 
     ThemeDescriptor(

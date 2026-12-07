@@ -53,7 +53,12 @@ try {
         $checksComplete = $false
         $record = [ordered]@{host=$entry.name; executable=$executable; launcherExited=$false; resourcesPresent=$false; childExited=$false; passed=$false}
         try {
-            $launcher = Start-Process -FilePath $executable -ArgumentList @(
+            # The frozen host inherits this shell's environment. Strip mixed-case proxy duplicates
+# first, otherwise Start-Process throws on the StringDictionary key collision.
+foreach ($proxyName in @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY')) {
+    try { [Environment]::SetEnvironmentVariable($proxyName, $null, 'Process') } catch { }
+}
+$launcher = Start-Process -FilePath $executable -ArgumentList @(
                 'ensure', '--runtime-dir', ('"' + $runtime + '"'), '--owner-pid', [string]$PID
             ) -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $directory 'ensure.json') -RedirectStandardError (Join-Path $directory 'ensure-stderr.log')
             # Cache the launcher's handle immediately, exactly as done for $child

@@ -2219,7 +2219,7 @@ import renderdoc as rd
 import qrenderdoc as qrd
 
 def register(version: str, pyrenderdoc: qrd.CaptureContext):
-    print(f"New UI extension loaded in RenderDoc {version}")
+    print(f"New UI extension loaded in BreadUltra {version}")
 
 def unregister():
     print(f"New UI extension being unloaded")

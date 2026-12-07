@@ -31,6 +31,8 @@ from .policy import (
     AGENT_LOCAL_TOOLS,
     CORE_DIRECT_TOOLS,
     EFFECTFUL_TOOLS,
+    LIVE_CAPTURE_TOOLS,
+    NON_AGENT_HOST_TOOLS,
     READ_ONLY_TOOLS,
     TOOL_EFFECTS,
     WORKFLOW_EFFECTS,
@@ -85,6 +87,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--instance-id", default="")
     parser.add_argument("--registry-path", default="")
     parser.add_argument("--scope-json", default="")
+    parser.add_argument("--live-capture-only", action="store_true")
     # Accept old route arguments without letting a stored call budget govern AI work.
     parser.add_argument("--max-tool-calls", default="")
     parser.add_argument("--full-host-catalog", action="store_true")
@@ -265,6 +268,7 @@ def _validate_configuration(args: argparse.Namespace) -> tuple[
             raise ConfigurationError("Bread MCP Host must be an absolute regular file")
         host = host.resolve()
     allowed = _selected_values(args.allow, args.allow_env, "tool allow-list")
+    live_capture_only = getattr(args, "live_capture_only", False)
     effects = frozenset(str(item).strip() for item in args.effect if str(item).strip())
     unknown = effects - WORKFLOW_EFFECTS
     if unknown:
@@ -273,17 +277,23 @@ def _validate_configuration(args: argparse.Namespace) -> tuple[
         )
     if "replay" in effects and "workspace" not in effects:
         raise ConfigurationError("the replay effect requires workspace")
-    excessive = {
-        name
-        for name in allowed
-        if not tool_admissible_at_effect_ceiling(name, effects)
-    }
-    if excessive:
-        raise ConfigurationError(
-            "tool allow-list exceeds the effect ceiling: "
-            + ", ".join(sorted(excessive))
-        )
     scope = ToolCallScope.from_json(str(args.scope_json or ""))
+    if live_capture_only:
+        if (host is None or scope != ToolCallScope() or effects - {"ui"}
+                or allowed - LIVE_CAPTURE_TOOLS - AGENT_LOCAL_TOOLS - {OWNED_OUTPUT_READER}):
+            raise ConfigurationError("the live-capture route only admits dedicated live-capture tools")
+    else:
+        excessive = {
+            name
+            for name in allowed
+            if name not in LIVE_CAPTURE_TOOLS
+            and not tool_admissible_at_effect_ceiling(name, effects)
+        }
+        if excessive:
+            raise ConfigurationError(
+                "tool allow-list exceeds the effect ceiling: "
+                + ", ".join(sorted(excessive))
+            )
     owned_root = os.environ.get(AGENT_WORKSPACE_ROOT_ENV, "")
     if owned_root:
         OwnedWorkspace(Path(owned_root))
@@ -295,7 +305,9 @@ def _validate_configuration(args: argparse.Namespace) -> tuple[
         })
     instance_id = str(args.instance_id or os.environ.get(_INSTANCE_ENV, "")).strip()
     registry_raw = str(args.registry_path or os.environ.get(_REGISTRY_ENV, "")).strip()
-    if not instance_id or "\0" in instance_id or len(instance_id) > 512:
+    if not instance_id and not (getattr(args, "live_capture_only", False) or args.host is not None):
+        raise ConfigurationError("a valid pinned qrenderdoc instance id is required")
+    if "\0" in instance_id or len(instance_id) > 512:
         raise ConfigurationError("a valid pinned qrenderdoc instance id is required")
     registry = Path(registry_raw).expanduser()
     if (
@@ -423,7 +435,8 @@ def _compatible_host_grant(
     operation; no unknown or conflicting effect declaration becomes callable.
     """
 
-    observed = frozenset(registered) - AGENT_LOCAL_TOOLS
+    excluded = AGENT_LOCAL_TOOLS | NON_AGENT_HOST_TOOLS
+    observed = frozenset(registered) - excluded
     declared_read_only = READ_ONLY_TOOLS - EFFECTFUL_TOOLS - frozenset(TOOL_EFFECTS)
     declared_effectful = frozenset(
         name for name, effects in TOOL_EFFECTS.items()
@@ -431,13 +444,14 @@ def _compatible_host_grant(
         and effects and effects.issubset(WORKFLOW_EFFECTS)
     )
     known = declared_read_only | declared_effectful
-    desired = requested - AGENT_LOCAL_TOOLS
+    desired = requested - excluded
     granted = observed & desired & known
     diagnostics = tuple(
         {"name": name[:96], "reason": reason}
         for names, reason in (
             (sorted(desired - observed), "not-present-in-host"),
             (sorted(observed - known), "no-coherent-effect-declaration"),
+            (sorted(requested & NON_AGENT_HOST_TOOLS), "outside-agent-task-catalog"),
         )
         for name in names
     )
@@ -708,7 +722,7 @@ async def serve_filtered_proxy(
             # Routes without a Skill gateway retain the exact Host catalog for
             # diagnostics/backward compatibility.
             direct_tools = (
-                set(CORE_DIRECT_TOOLS) & set(task_tools)
+                (set(CORE_DIRECT_TOOLS) | LIVE_CAPTURE_TOOLS) & set(task_tools)
                 if gateway is not None else set(task_tools)
             )
             direct_tools.add(OWNED_OUTPUT_READER)

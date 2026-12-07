@@ -24,8 +24,12 @@
 
 #include "MainWindow.h"
 #include <QDesktopServices>
+#include <QDirIterator>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -35,6 +39,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QProgressDialog>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QScreen>
 #include <QShortcut>
@@ -48,6 +53,10 @@
 #include "Code/QRDUtils.h"
 #include "Code/Resources.h"
 #include "Code/pyrenderdoc/PythonContext.h"
+#include "Code/qprocessinfo.h"
+#if defined(Q_OS_WIN32)
+#include <windows.h>
+#endif
 #include "Widgets/Extended/RDLabel.h"
 #include "Widgets/Extended/RDMenu.h"
 #include "Widgets/Extended/RDToolButton.h"
@@ -86,10 +95,6 @@ static QWidget *CreateFrameRenderFlowPlaceholder()
   panel->setWindowIcon(QIcon(lit(":/logo.svg")));    // i18n-ignore: application icon resource path
   return panel;
 }
-
-#if defined(Q_OS_WIN32)
-extern "C" void *__stdcall GetModuleHandleA(const char *);
-#endif
 
 NetworkWorker::NetworkWorker() : QObject(NULL)
 {
@@ -1294,7 +1299,7 @@ void MainWindow::SetTitle(const QString &filename)
   if(m_Ctx.Replay().CurrentRemote().IsValid())
     prefix += tr("Remote: %1 - ").arg(m_Ctx.Replay().CurrentRemote().Name());
 
-  QString text = prefix + lit("RenderDocBread ");    // i18n-ignore: product brand
+  QString text = prefix + lit("RdcBread ");    // i18n-ignore: window display brand
 
   // Build configuration/commit details remain available through diagnostics.
   text += lit(BREAD_FULL_VERSION_STRING);
@@ -1549,7 +1554,7 @@ void MainWindow::CheckUpdates(bool forceCheck)
   if(version.isEmpty())
   {
     if(forceCheck &&
-       RDDialog::question(this, tr("RenderDocBread updates"),
+       RDDialog::question(this, tr("RdcBread updates"),
                           tr("Automatic installation is available for standard portable releases. "
                              "Open the GitHub releases page?"),
                           QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes)
@@ -1634,7 +1639,7 @@ void MainWindow::ReportUpdateCheckFailure(const QString &error, bool manual)
   qWarning() << "Bread release check failed:" << error;
   if(manual && RDDialog::question(
                    this, tr("Could not check for updates"),
-                   tr("RenderDocBread could not check GitHub for updates. Open the releases page?"),
+                   tr("RdcBread could not check GitHub for updates. Open the releases page?"),
                    QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes)
     QDesktopServices::openUrl(BreadRelease::ReleasesPage());
 }
@@ -1681,7 +1686,7 @@ void MainWindow::UpdatePopup(const QString &version, const QByteArray &response,
     {
       show();
       RDDialog::critical(this, tr("Could not start the update"),
-                         tr("RenderDocBread could not start the update installer."));
+                         tr("RdcBread could not start the update installer."));
     }
   });
   dialog->show();
@@ -1700,6 +1705,1079 @@ void MainWindow::ShowLiveCapture(LiveCapture *live)
 void MainWindow::LiveCaptureClosed(LiveCapture *live)
 {
   m_LiveCaptures.removeOne(live);
+}
+
+namespace
+{
+CaptureOptions parseBreadCaptureOptions(const QJsonObject &obj)
+{
+  CaptureOptions opts;
+  if(obj.contains(QStringLiteral("allow_fullscreen")))
+    opts.allowFullscreen = obj.value(QStringLiteral("allow_fullscreen")).toBool(opts.allowFullscreen);
+  if(obj.contains(QStringLiteral("allow_vsync")))
+    opts.allowVSync = obj.value(QStringLiteral("allow_vsync")).toBool(opts.allowVSync);
+  if(obj.contains(QStringLiteral("hook_into_children")))
+    opts.hookIntoChildren =
+        obj.value(QStringLiteral("hook_into_children")).toBool(opts.hookIntoChildren);
+  if(obj.contains(QStringLiteral("capture_callstacks")))
+    opts.captureCallstacks =
+        obj.value(QStringLiteral("capture_callstacks")).toBool(opts.captureCallstacks);
+  if(obj.contains(QStringLiteral("capture_callstacks_only_actions")))
+    opts.captureCallstacksOnlyActions =
+        obj.value(QStringLiteral("capture_callstacks_only_actions"))
+            .toBool(opts.captureCallstacksOnlyActions);
+  if(obj.contains(QStringLiteral("api_validation")))
+    opts.apiValidation = obj.value(QStringLiteral("api_validation")).toBool(opts.apiValidation);
+  if(obj.contains(QStringLiteral("ref_all_resources")))
+    opts.refAllResources =
+        obj.value(QStringLiteral("ref_all_resources")).toBool(opts.refAllResources);
+  if(obj.contains(QStringLiteral("capture_all_cmd_lists")))
+    opts.captureAllCmdLists =
+        obj.value(QStringLiteral("capture_all_cmd_lists")).toBool(opts.captureAllCmdLists);
+  if(obj.contains(QStringLiteral("verify_buffer_access")))
+    opts.verifyBufferAccess =
+        obj.value(QStringLiteral("verify_buffer_access")).toBool(opts.verifyBufferAccess);
+  if(obj.contains(QStringLiteral("delay_for_debugger")))
+    opts.delayForDebugger =
+        uint32_t(qMax(0, obj.value(QStringLiteral("delay_for_debugger")).toInt(0)));
+  if(obj.contains(QStringLiteral("soft_memory_limit")))
+    opts.softMemoryLimit =
+        uint32_t(qMax(0, obj.value(QStringLiteral("soft_memory_limit")).toInt(0)));
+  return opts;
+}
+
+rdcarray<EnvironmentModification> parseBreadEnvMods(const QJsonArray &arr)
+{
+  rdcarray<EnvironmentModification> mods;
+  for(const QJsonValue &v : arr)
+  {
+    const QJsonObject item = v.toObject();
+    const QString name = item.value(QStringLiteral("name")).toString().trimmed();
+    if(name.isEmpty())
+      continue;
+    EnvironmentModification mod;
+    mod.name = name;
+    mod.value = item.value(QStringLiteral("value")).toString();
+    const QString op = item.value(QStringLiteral("mod")).toString().toLower();
+    if(op == QStringLiteral("append"))
+      mod.mod = EnvMod::Append;
+    else if(op == QStringLiteral("prepend"))
+      mod.mod = EnvMod::Prepend;
+    else
+      mod.mod = EnvMod::Set;
+    const QString sep = item.value(QStringLiteral("sep")).toString().toLower();
+    if(sep == QStringLiteral("semicolon"))
+      mod.sep = EnvSep::SemiColon;
+    else if(sep == QStringLiteral("colon"))
+      mod.sep = EnvSep::Colon;
+    else if(sep == QStringLiteral("nosep") || sep == QStringLiteral("none"))
+      mod.sep = EnvSep::NoSep;
+    else
+      mod.sep = EnvSep::Platform;
+    mods.push_back(mod);
+  }
+  return mods;
+}
+
+void setCoreStringSetting(const char *key, const QString &value)
+{
+  SDObject *setting = RENDERDOC_SetConfigSetting(key);
+  if(setting)
+    setting->data.str = value.toUtf8().data();
+}
+
+QString readRecentLogTail(int maxLines)
+{
+  const QString logPath = QString::fromUtf8(RENDERDOC_GetLogFile());
+  if(logPath.isEmpty())
+    return QString();
+  QFile f(logPath);
+  if(!f.open(QIODevice::ReadOnly | QIODevice::Text))
+    return QString();
+  const qint64 maxBytes = 65536;
+  if(f.size() > maxBytes)
+    f.seek(f.size() - maxBytes);
+  const QString text = QString::fromUtf8(f.readAll());
+  QStringList lines = text.split(QLatin1Char('\n'));
+  const int keep = qBound(10, maxLines, 300);
+  if(lines.size() > keep)
+    lines = lines.mid(lines.size() - keep);
+  return lines.join(QLatin1Char('\n'));
+}
+
+QJsonObject breadHelperBinariesStatus()
+{
+  const QDir appDir(QCoreApplication::applicationDirPath());
+  QDir x86Dir(appDir.filePath(QStringLiteral("x86")));
+  if(!x86Dir.exists())
+  {
+    QDir devWin32(appDir.filePath(QStringLiteral("../../Win32/Development")));
+    if(devWin32.exists())
+      x86Dir = devWin32;
+  }
+  return QJsonObject{
+      {QStringLiteral("app_dir"), appDir.absolutePath()},
+      {QStringLiteral("BreadCore_x64"),
+       QFileInfo::exists(appDir.filePath(QStringLiteral("BreadCore.dll")))},
+      {QStringLiteral("BreadCapture_x64"),
+       QFileInfo::exists(appDir.filePath(QStringLiteral("BreadCapture.dll")))},
+      {QStringLiteral("BreadLaunch_x64"),
+       QFileInfo::exists(appDir.filePath(QStringLiteral("BreadLaunch.exe")))},
+      {QStringLiteral("BreadShim_x64"),
+       QFileInfo::exists(appDir.filePath(QStringLiteral("BreadShim64.dll")))},
+      {QStringLiteral("BreadLaunch_x86"),
+       QFileInfo::exists(x86Dir.filePath(QStringLiteral("BreadLaunch.exe")))},
+      {QStringLiteral("BreadShim_x86"),
+       QFileInfo::exists(x86Dir.filePath(QStringLiteral("BreadShim32.dll")))},
+  };
+}
+
+QJsonObject breadVulkanLayerStatus()
+{
+  VulkanLayerRegistrationInfo info;
+  const bool needReg = RENDERDOC_NeedVulkanLayerRegistration(&info);
+  QJsonArray otherJsons;
+  for(const rdcstr &j : info.otherJSONs)
+    otherJsons.append(QString(j));
+  return QJsonObject{
+      {QStringLiteral("needs_registration"), needReg},
+      {QStringLiteral("this_registered"),
+       bool(info.flags & VulkanLayerFlags::ThisInstallRegistered)},
+      {QStringLiteral("other_conflicts"),
+       bool(info.flags & VulkanLayerFlags::OtherInstallsRegistered)},
+      {QStringLiteral("need_elevation"), bool(info.flags & VulkanLayerFlags::NeedElevation)},
+      {QStringLiteral("unfixable"), bool(info.flags & VulkanLayerFlags::Unfixable)},
+      {QStringLiteral("other_manifests"), otherJsons},
+  };
+}
+
+QJsonObject inspectTargetExecutableInfo(const QString &rawExePath)
+{
+  QString exePath = rawExePath.trimmed();
+  if(exePath.startsWith(QLatin1Char('"')) && exePath.endsWith(QLatin1Char('"')) &&
+     exePath.length() > 2)
+    exePath = exePath.mid(1, exePath.length() - 2);
+
+  QFileInfo fi(exePath);
+  QJsonObject out{{QStringLiteral("exe_path"), QDir::toNativeSeparators(fi.absoluteFilePath())},
+                  {QStringLiteral("exists"), fi.exists() && fi.isFile()},
+                  {QStringLiteral("file_name"), fi.fileName()},
+                  {QStringLiteral("working_dir"), QDir::toNativeSeparators(fi.absolutePath())},
+                  {QStringLiteral("is_bread_admin"), IsRunningAsAdmin()}};
+  if(!fi.exists() || !fi.isFile())
+    return out;
+
+  out.insert(QStringLiteral("file_size"), double(fi.size()));
+
+  QString peArch = QStringLiteral("unknown");
+  bool requiresAdmin = false;
+  QFile exeFile(fi.absoluteFilePath());
+  if(exeFile.open(QIODevice::ReadOnly))
+  {
+    const QByteArray header = exeFile.read(4096);
+    if(header.size() >= 0x40 && header[0] == 'M' && header[1] == 'Z')
+    {
+      uint32_t peOffset = 0;
+      memcpy(&peOffset, header.constData() + 0x3C, sizeof(uint32_t));
+      if(peOffset + 6 <= uint32_t(header.size()) && header[int(peOffset)] == 'P' &&
+         header[int(peOffset + 1)] == 'E')
+      {
+        uint16_t machine = 0;
+        memcpy(&machine, header.constData() + peOffset + 4, sizeof(uint16_t));
+        if(machine == 0x8664)
+          peArch = QStringLiteral("x64");
+        else if(machine == 0x014c)
+          peArch = QStringLiteral("x86");
+        else if(machine == 0xAA64)
+          peArch = QStringLiteral("arm64");
+      }
+    }
+    // Scan tail/manifest region for UAC requireAdministrator marker.
+    const qint64 scanSize = qMin<qint64>(fi.size(), 2 * 1024 * 1024);
+    if(fi.size() > scanSize)
+      exeFile.seek(fi.size() - scanSize);
+    else
+      exeFile.seek(0);
+    const QByteArray tail = exeFile.read(scanSize);
+    if(tail.contains("requireAdministrator"))
+      requiresAdmin = true;
+  }
+  out.insert(QStringLiteral("pe_arch"), peArch);
+  out.insert(QStringLiteral("requires_admin"), requiresAdmin);
+
+  const QDir exeDir = fi.dir();
+  QDir parentDir = exeDir;
+  parentDir.cdUp();
+  QDir grandParentDir = parentDir;
+  grandParentDir.cdUp();
+
+  QJsonArray detectedLaunchers;
+  QJsonArray realGameCandidates;
+  QJsonArray engineHints;
+  QSet<QString> seenLaunchers;
+  QSet<QString> seenCandidates;
+
+  auto addLauncher = [&](const QString &type, const QString &path, const QString &launchUri,
+                         const QString &note) {
+    const QString key = type + QStringLiteral("|") + path.toLower() + QStringLiteral("|") +
+                        launchUri.toLower();
+    if(seenLaunchers.contains(key))
+      return;
+    seenLaunchers.insert(key);
+    detectedLaunchers.append(QJsonObject{{QStringLiteral("type"), type},
+                                         {QStringLiteral("path"), path},
+                                         {QStringLiteral("uri"), launchUri},
+                                         {QStringLiteral("note"), note}});
+  };
+
+  // Detect Steam metadata in exeDir, parentDir, or grandParentDir.
+  for(const QDir &dir : {exeDir, parentDir, grandParentDir})
+  {
+    const QString appIdPath = dir.filePath(QStringLiteral("steam_appid.txt"));
+    if(QFileInfo::exists(appIdPath))
+    {
+      QFile f(appIdPath);
+      if(f.open(QIODevice::ReadOnly | QIODevice::Text))
+      {
+        const QString appId = QString::fromUtf8(f.readAll()).trimmed();
+        if(!appId.isEmpty())
+          addLauncher(QStringLiteral("steam"), appIdPath,
+                      QStringLiteral("steam://rungameid/") + appId,
+                      QStringLiteral("Found steam_appid.txt"));
+      }
+    }
+    if(QFileInfo::exists(dir.filePath(QStringLiteral("steam_api64.dll"))) ||
+       QFileInfo::exists(dir.filePath(QStringLiteral("steam_api.dll"))))
+    {
+      engineHints.append(QStringLiteral("steam_sdk"));
+    }
+    if(QFileInfo(dir.filePath(QStringLiteral(".egstore"))).isDir())
+      addLauncher(QStringLiteral("epic"), dir.filePath(QStringLiteral(".egstore")), QString(),
+                  QStringLiteral("Found Epic Games .egstore metadata"));
+  }
+  const QString lowerFull = fi.absoluteFilePath().toLower();
+  if(lowerFull.contains(QStringLiteral("steamapps/common")) ||
+     lowerFull.contains(QStringLiteral("steamapps\\common")))
+  {
+    engineHints.append(QStringLiteral("steamapps_library"));
+    if(detectedLaunchers.isEmpty())
+      addLauncher(QStringLiteral("steam"), QString(), QString(),
+                  QStringLiteral("Executable is located inside a Steam steamapps/common folder"));
+  }
+  if(lowerFull.contains(QStringLiteral("wegame")))
+    addLauncher(QStringLiteral("wegame"), QString(), QString(),
+                QStringLiteral("Executable is located inside a WeGame directory"));
+
+  // Engine & API hints.
+  if(QFileInfo::exists(exeDir.filePath(QStringLiteral("UnityPlayer.dll"))))
+    engineHints.append(QStringLiteral("unity"));
+  if(QFileInfo::exists(exeDir.filePath(QStringLiteral("d3d12.dll"))) ||
+     QFileInfo(exeDir.filePath(QStringLiteral("D3D12"))).isDir())
+    engineHints.append(QStringLiteral("d3d12_local"));
+  if(QFileInfo::exists(exeDir.filePath(QStringLiteral("vulkan-1.dll"))))
+    engineHints.append(QStringLiteral("vulkan_local"));
+
+  // Check for Unreal Engine shipping binaries if user gave a root stub executable.
+  QDirIterator ueIt(exeDir.absolutePath(), QStringList() << QStringLiteral("*-Win64-Shipping.exe")
+                                                         << QStringLiteral("*-Win32-Shipping.exe"),
+                    QDir::Files, QDirIterator::Subdirectories);
+  int ueScanned = 0;
+  while(ueIt.hasNext() && ueScanned < 20)
+  {
+    const QString candidate = QDir::toNativeSeparators(ueIt.next());
+    ueScanned++;
+    if(candidate.compare(QDir::toNativeSeparators(fi.absoluteFilePath()), Qt::CaseInsensitive) !=
+           0 &&
+       !seenCandidates.contains(candidate.toLower()))
+    {
+      seenCandidates.insert(candidate.toLower());
+      realGameCandidates.append(candidate);
+      engineHints.append(QStringLiteral("unreal_shipping_binary"));
+    }
+  }
+
+  // Scan exeDir and parentDir for sibling launcher/updater executables.
+  const QStringList launcherTokens = {QStringLiteral("launcher"), QStringLiteral("start"),
+                                      QStringLiteral("bootstrap"), QStringLiteral("updater"),
+                                      QStringLiteral("hoyoplay"), QStringLiteral("wegame"),
+                                      QStringLiteral("rail"), QStringLiteral("client")};
+  for(const QDir &dir : {exeDir, parentDir})
+  {
+    const QFileInfoList exes = dir.entryInfoList(QStringList() << QStringLiteral("*.exe"),
+                                                 QDir::Files | QDir::Readable);
+    for(const QFileInfo &candidateFi : exes)
+    {
+      const QString candLower = candidateFi.fileName().toLower();
+      if(candidateFi.absoluteFilePath().compare(fi.absoluteFilePath(), Qt::CaseInsensitive) == 0)
+        continue;
+      if(candLower.contains(QStringLiteral("unins")) ||
+         candLower.contains(QStringLiteral("crash")) ||
+         candLower.contains(QStringLiteral("redist")) ||
+         candLower.contains(QStringLiteral("vcredist")))
+        continue;
+      for(const QString &tok : launcherTokens)
+      {
+        if(candLower.contains(tok))
+        {
+          addLauncher(QStringLiteral("local_launcher"),
+                      QDir::toNativeSeparators(candidateFi.absoluteFilePath()), QString(),
+                      QStringLiteral("Detected sibling/parent launcher executable"));
+          break;
+        }
+      }
+    }
+  }
+
+  // Check if the supplied exe itself looks like a launcher stub.
+  const QString selfLower = fi.fileName().toLower();
+  bool looksLikeLauncher = false;
+  for(const QString &tok : {QStringLiteral("launcher"), QStringLiteral("bootstrap"),
+                            QStringLiteral("updater"), QStringLiteral("start")})
+  {
+    if(selfLower.contains(tok))
+      looksLikeLauncher = true;
+  }
+  if(!realGameCandidates.isEmpty())
+    looksLikeLauncher = true;
+
+  QJsonArray recommended;
+  if(looksLikeLauncher || !detectedLaunchers.isEmpty())
+  {
+    recommended.append(QStringLiteral("launch_with_hook_into_children"));
+    recommended.append(QStringLiteral("process_watcher_with_launcher"));
+    recommended.append(QStringLiteral("global_hook_window_hook"));
+    recommended.append(QStringLiteral("global_hook_appinit"));
+  }
+  else
+  {
+    recommended.append(QStringLiteral("launch_and_inject_create_remote_thread"));
+    recommended.append(QStringLiteral("launch_and_inject_queue_user_apc"));
+    recommended.append(QStringLiteral("launch_and_inject_nt_create_thread_ex"));
+    recommended.append(QStringLiteral("process_watcher_or_global_hook"));
+  }
+
+  out.insert(QStringLiteral("looks_like_launcher"), looksLikeLauncher);
+  out.insert(QStringLiteral("detected_launchers"), detectedLaunchers);
+  out.insert(QStringLiteral("real_game_exe_candidates"), realGameCandidates);
+  out.insert(QStringLiteral("engine_hints"), engineHints);
+  out.insert(QStringLiteral("recommended_strategies"), recommended);
+  out.insert(QStringLiteral("helper_binaries"), breadHelperBinariesStatus());
+  out.insert(QStringLiteral("vulkan_layer"), breadVulkanLayerStatus());
+  return out;
+}
+}    // namespace
+
+LiveCapture *MainWindow::breadAttachLocalIdent(uint32_t ident)
+{
+  if(ident == 0)
+    return nullptr;
+  for(LiveCapture *live : m_LiveCaptures)
+    if(live && live->IsLocalCapture() && live->RemoteIdent() == ident)
+      return live;
+
+  LiveCapture *live = new LiveCapture(m_Ctx, QString(), QString(), ident, this, this);
+  ShowLiveCapture(live);
+
+  CaptureContext &ctx = static_cast<CaptureContext &>(m_Ctx);
+  if(ctx.HasApiMonitorWindow())
+    ctx.GetApiMonitorWindow()->SetTargetConnection(live);
+  return live;
+}
+
+int MainWindow::breadDiscoverLocalTargets(QJsonArray *attachedTargets)
+{
+  int newlyAttached = 0;
+#if defined(Q_OS_WIN32)
+  QSet<uint32_t> existingIdents;
+  for(LiveCapture *live : m_LiveCaptures)
+    if(live && live->IsLocalCapture())
+      existingIdents.insert(live->RemoteIdent());
+
+  // Enumerate all active local target control ports.
+  uint32_t nextIdent = 0;
+  for(int guard = 0; guard < 16; ++guard)
+  {
+    nextIdent = RENDERDOC_EnumerateRemoteTargets(rdcstr(), nextIdent);
+    if(nextIdent == 0)
+      break;
+    if(!existingIdents.contains(nextIdent))
+    {
+      LiveCapture *live = breadAttachLocalIdent(nextIdent);
+      if(live)
+      {
+        existingIdents.insert(nextIdent);
+        newlyAttached++;
+        if(attachedTargets)
+          attachedTargets->append(live->BreadCaptureStatus());
+      }
+    }
+  }
+
+  // Also attach to any child processes reported by existing LiveCapture sessions.
+  const QList<LiveCapture *> currentLives = m_LiveCaptures;
+  for(LiveCapture *live : currentLives)
+  {
+    if(!live || !live->IsLocalCapture())
+      continue;
+    const rdcarray<uint32_t> children = live->GetChildProcesses();
+    for(uint32_t childPid : children)
+    {
+      bool alreadyTracked = false;
+      for(LiveCapture *existing : m_LiveCaptures)
+        if(existing && existing->IsLocalCapture() && existing->TargetPID() == childPid)
+          alreadyTracked = true;
+      if(!alreadyTracked)
+      {
+        ICaptureConnection *childConn = live->ConnectToChild(childPid);
+        if(childConn)
+        {
+          LiveCapture *childLive = qobject_cast<LiveCapture *>(childConn->Widget());
+          if(childLive)
+          {
+            newlyAttached++;
+            if(attachedTargets)
+              attachedTargets->append(childLive->BreadCaptureStatus());
+          }
+        }
+      }
+    }
+  }
+#else
+  (void)attachedTargets;
+#endif
+  return newlyAttached;
+}
+
+void MainWindow::breadPollCaptureAutomation()
+{
+#if defined(Q_OS_WIN32)
+  // Auto-discover any targets connected via global hook or child-process hooking.
+  if(RENDERDOC_IsGlobalHookActive() || m_BreadWatcher.active)
+    breadDiscoverLocalTargets(nullptr);
+
+  if(m_BreadWatcher.active && !m_BreadWatcher.matchPatterns.isEmpty())
+  {
+    const qint64 selfPid = qApp->applicationPid();
+    const QProcessList procs = QProcessInfo::enumerate();
+    for(const QProcessInfo &proc : procs)
+    {
+      const uint32_t pid = proc.pid();
+      if(pid == 0 || qint64(pid) == selfPid)
+        continue;
+      if(m_BreadWatcher.baselinePids.contains(pid) || m_BreadWatcher.attemptedPids.contains(pid))
+        continue;
+
+      const QString lowerName = proc.name().toLower();
+      bool matched = false;
+      for(const QString &pattern : m_BreadWatcher.matchPatterns)
+      {
+        if(!pattern.isEmpty() && lowerName.contains(pattern))
+        {
+          matched = true;
+          break;
+        }
+      }
+      if(!matched)
+        continue;
+
+      m_BreadWatcher.attemptedPids.insert(pid);
+      m_BreadWatcher.attempts++;
+
+      setCoreStringSetting("Inject_Method", m_BreadWatcher.injectMethod);
+      setCoreStringSetting("Inject_CustomDLLPath", m_BreadWatcher.customDll);
+
+      const QString captureFile = m_Ctx.TempCaptureFilename(QFileInfo(proc.name()).baseName());
+      const ExecuteResult res = RENDERDOC_InjectIntoProcess(
+          pid, m_BreadWatcher.env, captureFile, m_BreadWatcher.options, false);
+      if(res.result.code == ResultCode::Succeeded && res.ident != 0)
+      {
+        m_BreadWatcher.injectedPids.append(pid);
+        m_BreadWatcher.lastError.clear();
+        LiveCapture *live = breadAttachLocalIdent(res.ident);
+        if(live)
+          m_BreadWatcher.lastTargetId = live->BreadTargetId();
+      }
+      else
+      {
+        m_BreadWatcher.lastError =
+            QStringLiteral("PID %1 (%2): %3")
+                .arg(pid)
+                .arg(proc.name(), QString(res.result.Message()));
+      }
+    }
+  }
+
+  if(!m_BreadWatcher.active && !RENDERDOC_IsGlobalHookActive() && m_BreadCaptureWatchTimer)
+    m_BreadCaptureWatchTimer->stop();
+#endif
+}
+
+QString MainWindow::breadLiveCaptureStatus() const
+{
+  QJsonArray targets;
+#if defined(Q_OS_WIN32)
+  const bool supported = true;
+  for(LiveCapture *live : m_LiveCaptures)
+    if(live->IsLocalCapture())
+      targets.append(live->BreadCaptureStatus());
+#else
+  const bool supported = false;
+#endif
+
+  QJsonArray injectedPids;
+  for(uint32_t pid : m_BreadWatcher.injectedPids)
+    injectedPids.append(double(pid));
+  QJsonArray patterns;
+  for(const QString &p : m_BreadWatcher.matchPatterns)
+    patterns.append(p);
+
+  const QJsonObject watcherObj{
+      {QStringLiteral("active"), m_BreadWatcher.active},
+      {QStringLiteral("match_patterns"), patterns},
+      {QStringLiteral("inject_method"), m_BreadWatcher.injectMethod},
+      {QStringLiteral("attempts"), m_BreadWatcher.attempts},
+      {QStringLiteral("injected_pids"), injectedPids},
+      {QStringLiteral("last_target_id"), m_BreadWatcher.lastTargetId},
+      {QStringLiteral("last_error"), m_BreadWatcher.lastError},
+  };
+
+  const QJsonObject globalHookObj{
+      {QStringLiteral("active"), RENDERDOC_IsGlobalHookActive()},
+      {QStringLiteral("owned_by_bread"), m_BreadGlobalHookOwned},
+      {QStringLiteral("mode"), m_BreadGlobalHookMode},
+      {QStringLiteral("match_pattern"), m_BreadGlobalHookMatch},
+  };
+
+  return QString::fromUtf8(
+      QJsonDocument(QJsonObject{{QStringLiteral("supported"), supported},
+                                {QStringLiteral("is_admin"), IsRunningAsAdmin()},
+                                {QStringLiteral("global_hook"), globalHookObj},
+                                {QStringLiteral("process_watcher"), watcherObj},
+                                {QStringLiteral("targets"), targets}})
+          .toJson(QJsonDocument::Compact));
+}
+
+void MainWindow::setBreadLiveCaptureRequest(const QString &request)
+{
+  const QJsonObject params = QJsonDocument::fromJson(request.toUtf8()).object();
+  const QString targetId = params.value(QStringLiteral("target_id")).toString();
+  const int frameCount = params.value(QStringLiteral("frame_count")).toInt();
+  // i18n-ignore: machine-readable request result and rejection codes for the live capture bridge.
+  QJsonObject result{{QStringLiteral("status"), QStringLiteral("rejected")},
+                     {QStringLiteral("target_id"), targetId},
+                     {QStringLiteral("frame_count"), frameCount}};
+#if defined(Q_OS_WIN32)
+  LiveCapture *matched = nullptr;
+  for(LiveCapture *live : m_LiveCaptures)
+  {
+    if(live->IsLocalCapture() && live->BreadTargetId() == targetId)
+    {
+      matched = live;
+      break;
+    }
+  }
+  if(!matched)
+    result.insert(QStringLiteral("reason"), QStringLiteral("capture-target-not-found"));
+  else if(QApplication::activeModalWidget())
+    result.insert(QStringLiteral("reason"), QStringLiteral("application-dialog-open"));
+  else
+    result = matched->RequestBreadFrameCapture(frameCount);
+#else
+  result.insert(QStringLiteral("reason"), QStringLiteral("unsupported-platform"));
+#endif
+  m_BreadLiveCaptureRequestResult =
+      QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
+}
+
+void MainWindow::setBreadCaptureAction(const QString &request)
+{
+  const QJsonObject params = QJsonDocument::fromJson(request.toUtf8()).object();
+  const QString action = params.value(QStringLiteral("action")).toString().trimmed();
+  QJsonObject result{{QStringLiteral("action"), action},
+                     {QStringLiteral("status"), QStringLiteral("rejected")}};
+
+#if !defined(Q_OS_WIN32)
+  result.insert(QStringLiteral("reason"), QStringLiteral("unsupported-platform"));
+  m_BreadCaptureActionResult =
+      QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
+  return;
+#else
+  auto ensureWatchTimer = [this]() {
+    if(!m_BreadCaptureWatchTimer)
+    {
+      m_BreadCaptureWatchTimer = new QTimer(this);
+      QObject::connect(m_BreadCaptureWatchTimer, &QTimer::timeout, this,
+                       &MainWindow::breadPollCaptureAutomation);
+    }
+    if(!m_BreadCaptureWatchTimer->isActive())
+      m_BreadCaptureWatchTimer->start(250);
+  };
+
+  if(action == QStringLiteral("inspect_target_executable"))
+  {
+    const QString exePath = params.value(QStringLiteral("exe_path")).toString();
+    result = inspectTargetExecutableInfo(exePath);
+    result.insert(QStringLiteral("action"), action);
+    result.insert(QStringLiteral("status"),
+                  result.value(QStringLiteral("exists")).toBool() ? QStringLiteral("ok")
+                                                                  : QStringLiteral("not-found"));
+  }
+  else if(action == QStringLiteral("list_running_processes"))
+  {
+    const QString filter = params.value(QStringLiteral("filter")).toString().trimmed().toLower();
+    const qint64 selfPid = qApp->applicationPid();
+    const QProcessList procs = QProcessInfo::enumerate();
+    QJsonArray list;
+    for(const QProcessInfo &proc : procs)
+    {
+      if(qint64(proc.pid()) == selfPid)
+        continue;
+      if(!filter.isEmpty() && !proc.name().toLower().contains(filter) &&
+         !proc.windowTitle().toLower().contains(filter))
+        continue;
+      list.append(QJsonObject{{QStringLiteral("pid"), double(proc.pid())},
+                              {QStringLiteral("name"), proc.name()},
+                              {QStringLiteral("window_title"), proc.windowTitle()}});
+    }
+    result.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    result.insert(QStringLiteral("processes"), list);
+  }
+  else if(action == QStringLiteral("launch_and_inject"))
+  {
+    QString exe = params.value(QStringLiteral("exe_path")).toString().trimmed();
+    if(exe.startsWith(QLatin1Char('"')) && exe.endsWith(QLatin1Char('"')) && exe.length() > 2)
+      exe = exe.mid(1, exe.length() - 2);
+    const QFileInfo fi(exe);
+    if(exe.isEmpty() || !fi.exists() || !fi.isFile())
+    {
+      result.insert(QStringLiteral("reason"), QStringLiteral("executable-not-found"));
+      result.insert(QStringLiteral("exe_path"), exe);
+    }
+    else
+    {
+      QString workingDir = params.value(QStringLiteral("working_dir")).toString().trimmed();
+      if(workingDir.isEmpty())
+        workingDir = fi.absolutePath();
+      const QString cmdLine = params.value(QStringLiteral("cmd_line")).toString();
+      const QString injectMethod =
+          params.value(QStringLiteral("inject_method")).toString(QStringLiteral("auto")).trimmed();
+      const QString customDll = params.value(QStringLiteral("custom_dll")).toString().trimmed();
+      const CaptureOptions opts =
+          parseBreadCaptureOptions(params.value(QStringLiteral("capture_options")).toObject());
+      const rdcarray<EnvironmentModification> env =
+          parseBreadEnvMods(params.value(QStringLiteral("env")).toArray());
+
+      setCoreStringSetting("Inject_Method", injectMethod);
+      setCoreStringSetting("Inject_CustomDLLPath", customDll);
+
+      const QString captureFile = m_Ctx.TempCaptureFilename(fi.baseName());
+      ExecuteResult ret = {};
+      LambdaThread *th = new LambdaThread([this, exe, workingDir, cmdLine, env, captureFile, opts,
+                                           &ret]() {
+        ret = m_Ctx.Replay().ExecuteAndInject(exe, workingDir, cmdLine, env, captureFile, opts);
+      });
+      th->setName(lit("BreadExecuteAndInject"));    // i18n-ignore: worker thread name
+      th->start();
+      while(th->isRunning())
+      {
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
+        th->wait(20);
+      }
+      th->deleteLater();
+
+      result.insert(QStringLiteral("exe_path"), QDir::toNativeSeparators(fi.absoluteFilePath()));
+      result.insert(QStringLiteral("working_dir"), QDir::toNativeSeparators(workingDir));
+      result.insert(QStringLiteral("inject_method"), injectMethod);
+      result.insert(QStringLiteral("is_admin"), IsRunningAsAdmin());
+      result.insert(QStringLiteral("result_code"), QString(ToStr(ret.result.code)));
+
+      if(ret.result.code != ResultCode::Succeeded || ret.ident == 0)
+      {
+        result.insert(QStringLiteral("status"), QStringLiteral("failed"));
+        result.insert(QStringLiteral("error_message"), QString(ret.result.Message()));
+        result.insert(QStringLiteral("recent_log_tail"), readRecentLogTail(60));
+      }
+      else
+      {
+        LiveCapture *live = breadAttachLocalIdent(ret.ident);
+        const int queueFrame = params.value(QStringLiteral("queue_frame")).toInt(-1);
+        const int numFrames = params.value(QStringLiteral("num_frames")).toInt(0);
+        if(live && queueFrame >= 0 && numFrames > 0)
+          live->QueueCapture(queueFrame, numFrames);
+
+        result.insert(QStringLiteral("status"), QStringLiteral("launched"));
+        result.insert(QStringLiteral("ident"), double(ret.ident));
+        if(live)
+        {
+          result.insert(QStringLiteral("target_id"), live->BreadTargetId());
+          result.insert(QStringLiteral("target"), live->BreadCaptureStatus());
+        }
+        if(opts.hookIntoChildren)
+          ensureWatchTimer();
+      }
+    }
+  }
+  else if(action == QStringLiteral("inject_into_process"))
+  {
+    const uint32_t pid = uint32_t(params.value(QStringLiteral("pid")).toInt(0));
+    const QString name =
+        params.value(QStringLiteral("name")).toString(QStringLiteral("target")).trimmed();
+    const QString injectMethod =
+        params.value(QStringLiteral("inject_method")).toString(QStringLiteral("auto")).trimmed();
+    const QString customDll = params.value(QStringLiteral("custom_dll")).toString().trimmed();
+    const CaptureOptions opts =
+        parseBreadCaptureOptions(params.value(QStringLiteral("capture_options")).toObject());
+    const rdcarray<EnvironmentModification> env =
+        parseBreadEnvMods(params.value(QStringLiteral("env")).toArray());
+
+    if(pid == 0 || qint64(pid) == qApp->applicationPid())
+    {
+      result.insert(QStringLiteral("reason"), QStringLiteral("invalid-pid"));
+    }
+    else
+    {
+      setCoreStringSetting("Inject_Method", injectMethod);
+      setCoreStringSetting("Inject_CustomDLLPath", customDll);
+
+      const QString captureFile = m_Ctx.TempCaptureFilename(QFileInfo(name).baseName());
+      ExecuteResult ret = {};
+      LambdaThread *th = new LambdaThread([pid, env, captureFile, opts, &ret]() {
+        ret = RENDERDOC_InjectIntoProcess(pid, env, captureFile, opts, false);
+      });
+      th->setName(lit("BreadInjectIntoProcess"));    // i18n-ignore: worker thread name
+      th->start();
+      while(th->isRunning())
+      {
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
+        th->wait(20);
+      }
+      th->deleteLater();
+
+      result.insert(QStringLiteral("pid"), double(pid));
+      result.insert(QStringLiteral("inject_method"), injectMethod);
+      result.insert(QStringLiteral("is_admin"), IsRunningAsAdmin());
+      result.insert(QStringLiteral("result_code"), QString(ToStr(ret.result.code)));
+
+      if(ret.result.code != ResultCode::Succeeded || ret.ident == 0)
+      {
+        result.insert(QStringLiteral("status"), QStringLiteral("failed"));
+        result.insert(QStringLiteral("error_message"), QString(ret.result.Message()));
+        result.insert(QStringLiteral("recent_log_tail"), readRecentLogTail(60));
+      }
+      else
+      {
+        LiveCapture *live = breadAttachLocalIdent(ret.ident);
+        result.insert(QStringLiteral("status"), QStringLiteral("injected"));
+        result.insert(QStringLiteral("ident"), double(ret.ident));
+        if(live)
+        {
+          result.insert(QStringLiteral("target_id"), live->BreadTargetId());
+          result.insert(QStringLiteral("target"), live->BreadCaptureStatus());
+        }
+      }
+    }
+  }
+  else if(action == QStringLiteral("start_global_hook"))
+  {
+    const QString matchPattern = params.value(QStringLiteral("match_pattern")).toString().trimmed();
+    const QString hookMode =
+        params.value(QStringLiteral("hook_mode")).toString(QStringLiteral("auto")).trimmed();
+    const QString customDll = params.value(QStringLiteral("custom_dll")).toString().trimmed();
+    const CaptureOptions opts =
+        parseBreadCaptureOptions(params.value(QStringLiteral("capture_options")).toObject());
+
+    if(matchPattern.length() < 4)
+    {
+      result.insert(QStringLiteral("reason"), QStringLiteral("match-pattern-too-short"));
+    }
+    else
+    {
+      if(RENDERDOC_IsGlobalHookActive())
+        RENDERDOC_StopGlobalHook();
+
+      setCoreStringSetting("Inject_GlobalHookMode", hookMode);
+      setCoreStringSetting("Inject_CustomDLLPath", customDll);
+
+      const QString captureFile = m_Ctx.TempCaptureFilename(QFileInfo(matchPattern).baseName());
+      const ResultDetails details = RENDERDOC_StartGlobalHook(matchPattern, captureFile, opts);
+      result.insert(QStringLiteral("match_pattern"), matchPattern);
+      result.insert(QStringLiteral("hook_mode"), hookMode);
+      result.insert(QStringLiteral("is_admin"), IsRunningAsAdmin());
+      result.insert(QStringLiteral("result_code"), QString(ToStr(details.code)));
+      if(details.code != ResultCode::Succeeded)
+      {
+        result.insert(QStringLiteral("status"), QStringLiteral("failed"));
+        result.insert(QStringLiteral("error_message"), QString(details.Message()));
+        result.insert(QStringLiteral("recent_log_tail"), readRecentLogTail(60));
+      }
+      else
+      {
+        m_BreadGlobalHookOwned = true;
+        m_BreadGlobalHookMode = hookMode;
+        m_BreadGlobalHookMatch = matchPattern;
+        ensureWatchTimer();
+        result.insert(QStringLiteral("status"), QStringLiteral("armed"));
+        result.insert(QStringLiteral("active"), RENDERDOC_IsGlobalHookActive());
+      }
+    }
+  }
+  else if(action == QStringLiteral("stop_global_hook"))
+  {
+    if(RENDERDOC_IsGlobalHookActive())
+      RENDERDOC_StopGlobalHook();
+    m_BreadGlobalHookOwned = false;
+    m_BreadGlobalHookMode.clear();
+    m_BreadGlobalHookMatch.clear();
+    result.insert(QStringLiteral("status"), QStringLiteral("stopped"));
+    result.insert(QStringLiteral("active"), RENDERDOC_IsGlobalHookActive());
+  }
+  else if(action == QStringLiteral("start_process_watcher"))
+  {
+    QStringList patterns;
+    const QJsonArray arr = params.value(QStringLiteral("match_patterns")).toArray();
+    for(const QJsonValue &v : arr)
+    {
+      const QString s = v.toString().trimmed().toLower();
+      if(s.length() >= 3)
+        patterns.append(s);
+    }
+    const QString single = params.value(QStringLiteral("match_pattern")).toString().trimmed().toLower();
+    if(single.length() >= 3 && !patterns.contains(single))
+      patterns.append(single);
+
+    if(patterns.isEmpty())
+    {
+      result.insert(QStringLiteral("reason"), QStringLiteral("missing-match-pattern"));
+    }
+    else
+    {
+      m_BreadWatcher = BreadProcessWatcherState();
+      m_BreadWatcher.active = true;
+      m_BreadWatcher.matchPatterns = patterns;
+      m_BreadWatcher.injectMethod =
+          params.value(QStringLiteral("inject_method")).toString(QStringLiteral("auto")).trimmed();
+      m_BreadWatcher.customDll = params.value(QStringLiteral("custom_dll")).toString().trimmed();
+      m_BreadWatcher.options =
+          parseBreadCaptureOptions(params.value(QStringLiteral("capture_options")).toObject());
+      m_BreadWatcher.env = parseBreadEnvMods(params.value(QStringLiteral("env")).toArray());
+
+      const bool includeExisting = params.value(QStringLiteral("include_existing")).toBool(false);
+      if(!includeExisting)
+      {
+        const QProcessList procs = QProcessInfo::enumerate();
+        for(const QProcessInfo &p : procs)
+          m_BreadWatcher.baselinePids.insert(p.pid());
+      }
+
+      // Optionally launch a launcher executable or launcher URI (e.g. steam://rungameid/...).
+      const QString launcherUri = params.value(QStringLiteral("launcher_uri")).toString().trimmed();
+      const QString launcherPath =
+          params.value(QStringLiteral("launcher_path")).toString().trimmed();
+      const QString launcherArgs =
+          params.value(QStringLiteral("launcher_args")).toString().trimmed();
+      bool launcherStarted = false;
+      QString launcherNote;
+      if(!launcherUri.isEmpty())
+      {
+        launcherStarted = QDesktopServices::openUrl(QUrl(launcherUri));
+        launcherNote = launcherStarted ? QStringLiteral("opened-uri")
+                                       : QStringLiteral("failed-to-open-uri");
+      }
+      else if(!launcherPath.isEmpty())
+      {
+        QFileInfo lfi(launcherPath);
+        if(lfi.exists() && lfi.isFile())
+        {
+          QStringList argList;
+          if(!launcherArgs.isEmpty())
+          {
+            QString cur;
+            bool inQuotes = false;
+            for(int ci = 0; ci < launcherArgs.size(); ++ci)
+            {
+              const QChar ch = launcherArgs[ci];
+              if(ch == QLatin1Char('"'))
+              {
+                inQuotes = !inQuotes;
+              }
+              else if(ch.isSpace() && !inQuotes)
+              {
+                if(!cur.isEmpty())
+                {
+                  argList << cur;
+                  cur.clear();
+                }
+              }
+              else
+              {
+                cur.append(ch);
+              }
+            }
+            if(!cur.isEmpty())
+              argList << cur;
+          }
+          launcherStarted =
+              QProcess::startDetached(lfi.absoluteFilePath(), argList, lfi.absolutePath());
+          launcherNote = launcherStarted ? QStringLiteral("launched-detached")
+                                         : QStringLiteral("failed-to-launch");
+        }
+        else
+        {
+          launcherNote = QStringLiteral("launcher-not-found");
+        }
+      }
+
+      ensureWatchTimer();
+      result.insert(QStringLiteral("status"), QStringLiteral("watching"));
+      result.insert(QStringLiteral("match_patterns"),
+                    QJsonArray::fromStringList(m_BreadWatcher.matchPatterns));
+      result.insert(QStringLiteral("inject_method"), m_BreadWatcher.injectMethod);
+      result.insert(QStringLiteral("launcher_started"), launcherStarted);
+      if(!launcherNote.isEmpty())
+        result.insert(QStringLiteral("launcher_note"), launcherNote);
+    }
+  }
+  else if(action == QStringLiteral("stop_process_watcher"))
+  {
+    m_BreadWatcher.active = false;
+    if(!RENDERDOC_IsGlobalHookActive() && m_BreadCaptureWatchTimer)
+      m_BreadCaptureWatchTimer->stop();
+    result.insert(QStringLiteral("status"), QStringLiteral("stopped"));
+  }
+  else if(action == QStringLiteral("discover_and_attach_targets"))
+  {
+    QJsonArray attached;
+    const int count = breadDiscoverLocalTargets(&attached);
+    result.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    result.insert(QStringLiteral("newly_attached_count"), count);
+    result.insert(QStringLiteral("newly_attached"), attached);
+    QJsonArray allTargets;
+    for(LiveCapture *live : m_LiveCaptures)
+      if(live && live->IsLocalCapture())
+        allTargets.append(live->BreadCaptureStatus());
+    result.insert(QStringLiteral("targets"), allTargets);
+  }
+  else if(action == QStringLiteral("terminate_target_process"))
+  {
+    uint32_t pid = uint32_t(params.value(QStringLiteral("pid")).toInt(0));
+    const QString targetId = params.value(QStringLiteral("target_id")).toString().trimmed();
+    const bool force = params.value(QStringLiteral("force")).toBool(false);
+
+    if(pid == 0 && !targetId.isEmpty())
+    {
+      for(LiveCapture *live : m_LiveCaptures)
+      {
+        if(live && live->IsLocalCapture() && live->BreadTargetId() == targetId)
+        {
+          pid = live->TargetPID();
+          break;
+        }
+      }
+    }
+
+    if(pid == 0 || qint64(pid) == qApp->applicationPid())
+    {
+      result.insert(QStringLiteral("reason"), QStringLiteral("invalid-target-pid"));
+    }
+    else
+    {
+      QString procName;
+      for(const QProcessInfo &p : QProcessInfo::enumerate())
+      {
+        if(p.pid() == pid)
+        {
+          procName = p.name().toLower();
+          break;
+        }
+      }
+      static const QSet<QString> protectedNames = {
+          QStringLiteral("system"),      QStringLiteral("smss.exe"),
+          QStringLiteral("csrss.exe"),   QStringLiteral("wininit.exe"),
+          QStringLiteral("winlogon.exe"), QStringLiteral("services.exe"),
+          QStringLiteral("lsass.exe"),   QStringLiteral("svchost.exe"),
+          QStringLiteral("dwm.exe"),     QStringLiteral("explorer.exe"),
+          QStringLiteral("breadultra.exe"), QStringLiteral("breadultra.exe"),
+      };
+      if(protectedNames.contains(procName))
+      {
+        result.insert(QStringLiteral("reason"), QStringLiteral("protected-system-process"));
+        result.insert(QStringLiteral("process_name"), procName);
+      }
+      else
+      {
+        HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+        if(!hProc)
+        {
+          DWORD err = GetLastError();
+          result.insert(QStringLiteral("status"), QStringLiteral("failed"));
+          result.insert(QStringLiteral("win32_error"), double(err));
+          result.insert(QStringLiteral("error_message"),
+                        QStringLiteral("OpenProcess failed with Win32 error %1").arg(err));
+        }
+        else
+        {
+          bool exited = false;
+          if(!force)
+          {
+            // Try graceful WM_CLOSE to top-level windows of this PID first.
+            struct CloseCtx
+            {
+              DWORD pid;
+            } closeCtx = {pid};
+            EnumWindows(
+                [](HWND hwnd, LPARAM lParam) -> BOOL {
+                  DWORD wndPid = 0;
+                  GetWindowThreadProcessId(hwnd, &wndPid);
+                  if(wndPid == reinterpret_cast<CloseCtx *>(lParam)->pid)
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                  return TRUE;
+                },
+                reinterpret_cast<LPARAM>(&closeCtx));
+            exited = (WaitForSingleObject(hProc, 1500) == WAIT_OBJECT_0);
+          }
+          if(!exited)
+          {
+            if(TerminateProcess(hProc, 0))
+              exited = (WaitForSingleObject(hProc, 3000) == WAIT_OBJECT_0);
+          }
+          CloseHandle(hProc);
+          result.insert(QStringLiteral("pid"), double(pid));
+          result.insert(QStringLiteral("process_name"), procName);
+          result.insert(QStringLiteral("status"),
+                        exited ? QStringLiteral("terminated") : QStringLiteral("failed"));
+        }
+      }
+    }
+  }
+  else if(action == QStringLiteral("get_injection_diagnostics"))
+  {
+    const int maxLines = params.value(QStringLiteral("max_lines")).toInt(80);
+    result.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    result.insert(QStringLiteral("is_admin"), IsRunningAsAdmin());
+    result.insert(QStringLiteral("log_file"), QString::fromUtf8(RENDERDOC_GetLogFile()));
+    result.insert(QStringLiteral("recent_log_tail"), readRecentLogTail(maxLines));
+    result.insert(QStringLiteral("helper_binaries"), breadHelperBinariesStatus());
+    result.insert(QStringLiteral("vulkan_layer"), breadVulkanLayerStatus());
+    result.insert(QStringLiteral("global_hook_active"), RENDERDOC_IsGlobalHookActive());
+    result.insert(QStringLiteral("global_hook_mode"), m_BreadGlobalHookMode);
+    result.insert(QStringLiteral("global_hook_match"), m_BreadGlobalHookMatch);
+    result.insert(QStringLiteral("watcher_active"), m_BreadWatcher.active);
+    result.insert(QStringLiteral("watcher_attempts"), m_BreadWatcher.attempts);
+    result.insert(QStringLiteral("watcher_last_error"), m_BreadWatcher.lastError);
+    QJsonArray targets;
+    for(LiveCapture *live : m_LiveCaptures)
+      if(live && live->IsLocalCapture())
+        targets.append(live->BreadCaptureStatus());
+    result.insert(QStringLiteral("targets"), targets);
+  }
+  else
+  {
+    result.insert(QStringLiteral("reason"), QStringLiteral("unknown-action"));
+  }
+
+  m_BreadCaptureActionResult =
+      QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
+#endif
 }
 
 QMenu *MainWindow::GetBaseMenu(WindowMenu base, rdcstr name, bool showExtensionIcon)
@@ -3381,10 +4459,19 @@ void MainWindow::updateToolsMenuOptions()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+  if(m_BreadCaptureWatchTimer)
+    m_BreadCaptureWatchTimer->stop();
+  m_BreadWatcher.active = false;
+  if(m_BreadGlobalHookOwned && RENDERDOC_IsGlobalHookActive())
+  {
+    RENDERDOC_StopGlobalHook();
+    m_BreadGlobalHookOwned = false;
+  }
+
   if(RENDERDOC_IsGlobalHookActive())
   {
     RDDialog::critical(this, tr("Global hook active"),
-                       tr("Cannot close RenderDoc while global hook is active."));
+                       tr("Cannot close RdcBread while global hook is active."));
     event->ignore();
     return;
   }
@@ -3646,7 +4733,7 @@ void MainWindow::showLaunchError(ResultDetails result)
     case ResultCode::AndroidGrantPermissionsFailed:
       message =
           tr("%1.\n\n"
-             "Please manually allow the RenderDocCmd program storage permissions on your device "
+             "Please manually allow the RdcBread program storage permissions on your device "
              "to ensure correct functionality.")
               .arg(result.Message());
       break;
@@ -3670,11 +4757,11 @@ void MainWindow::showLaunchError(ResultDetails result)
           );
       break;
     default:
-      message = tr("Error encountered launching RenderDoc remote server: %1.").arg(result.Message());
+      message = tr("Error encountered launching RdcBread remote server: %1.").arg(result.Message());
       break;
   }
   GUIInvoke::call(this, [this, message]() {
-    RDDialog::warning(this, tr("Problems launching RenderDoc remote server"), message);
+    RDDialog::warning(this, tr("Problems launching RdcBread remote server"), message);
   });
 }
 

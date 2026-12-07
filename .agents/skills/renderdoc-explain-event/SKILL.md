@@ -3,7 +3,7 @@ name: renderdoc-explain-event
 description: Explain captured rendering effects, objects and calculations with evidence and appropriate visual explanations; investigate missing output or organize a requested EID, pass or frame flow in Bread.
 metadata:
   replaylab-category: event-pipeline
-  replaylab-version: "55"
+  replaylab-version: "57"
 ---
 
 # Explain captured events
@@ -20,13 +20,24 @@ actual purpose, including vertex/compute debugging and Unity restoration.
 
 For a local object/color/algorithm/effect question, choose the smallest useful
 answer. A simple fact or count needs a direct answer and only the lookup needed
-to establish it. When visuals help, use `publish_visual_reply` for relevant
-images, comparisons or a compact graph of the actual dependencies. Its expanded viewer is independent. Never
+to establish it. For a visual explanation of a captured region, visible
+difference or local rendering dependency, use `publish_visual_reply` in the
+initial answer. Choose an annotated captured image, a matched comparison, or a
+small graph showing the actual dependencies. If a preview is unavailable, use
+a connected diagram based on verified relationships. No extra format request
+is needed. Its expanded viewer is independent. Never
 replace the global Frame Rendering Flow or its capture sidecar for a local explanation.
 For a Shader calculation diagram with controlled comparisons, organized code
 for every tested Shader is part of the visual delivery. Treat shaderCodeGaps in
 the publication receipt as remaining work, even when the question is phrased as
 an explanation. Use the Shader workbench workflow on the actual EID and stage.
+For substantial captured-effect implementation questions, deliver the comparison,
+local diagram and exact Shader implementation together in the same reply, even
+when the comparison comes from matched captured stages. Check
+shaderImplementationCodeCount in the publication receipt, not just the node
+count. A node expression or mapped example does not deliver the implementation.
+If completion reports effectDeliveryGaps, preserve the verified views and add
+the missing evidence or code pages before republishing the whole bundle.
 For a marked effect, identify the visible pieces before naming an algorithm.
 Check neighbouring draws, even when a sibling uses a different Shader or a
 texture in place of a procedural shape. Trace inputs and show how the pieces

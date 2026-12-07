@@ -80,8 +80,12 @@ int main(int argc,char **argv){
 }''',encoding='utf-8')
  compiler=new_compiler(compiler='msvc');objects=compiler.compile([str(source)],output_dir=str(tmp_path),include_dirs=[str(ROOT/'renderdoc')],extra_postargs=['/EHsc','/std:c++17','/MD','/DRENDERDOC_PLATFORM_WIN32'])
  exe=tmp_path/'camera_probe.exe';compiler.link_executable(objects,str(exe.with_suffix('')),target_lang='c++')
- env=dict(os.environ);env['PATH']=str(ROOT/'x64/Development')+os.pathsep+env.get('PATH','')
- candidate=Path(os.environ.get('BREAD_CAMERA_CANDIDATE',str(ROOT/'x64/Development/renderdoc.dll')))
+ development=ROOT/'x64/Development'
+ env=dict(os.environ);env['PATH']=str(development)+os.pathsep+env.get('PATH','')
+ default_candidate=development/'BreadCore.dll'
+ if not default_candidate.is_file():
+  default_candidate=development/'renderdoc.dll'
+ candidate=Path(os.environ.get('BREAD_CAMERA_CANDIDATE',str(default_candidate)))
  result=subprocess.run([str(exe),str(candidate)],env=env,capture_output=True,text=True,check=True,timeout=30,creationflags=subprocess.CREATE_NO_WINDOW)
  evidence=json.loads(next(line for line in result.stdout.splitlines()if line.startswith('{')));print('Camera native:',evidence);assert all(evidence.values()),evidence
  if os.environ.get('BREAD_CAMERA_BEFORE'):

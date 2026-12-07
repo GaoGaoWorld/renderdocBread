@@ -41,8 +41,8 @@ class Controller:
         self.generation = 9
         self.actions = [SimpleNamespace(eventId=13, flags=2, children=[])]
         self.reflection = SimpleNamespace(
-            entryPoint="exported_main", encoding="SPIRV", raw=b"captured-shader",
-            outputSignature=[], debugInfo=SimpleNamespace(
+            entryPoint="exported_main", encoding="SPIRV", rawBytes=b"captured-shader",
+            constantBlocks=[], outputSignature=[], debugInfo=SimpleNamespace(
                 encoding="HLSL", entrySourceName="PSMain", editBaseFile=1,
                 entryLocation=SimpleNamespace(fileIndex=0), compileFlags=SimpleNamespace(flags=[]),
                 files=[SimpleNamespace(filename="include/common.hlsli", contents="float value;\n"),
@@ -101,13 +101,13 @@ def adapter(tmp_path):
     bridge = SimpleNamespace(
         rd=SimpleNamespace(ShaderStage=SimpleNamespace(Pixel="Pixel"),
                            ActionFlags=SimpleNamespace(Drawcall=2, MeshDispatch=8),
-                           ShaderReflection=copy.deepcopy,
+                           ConstantBlock=copy.deepcopy,
                            ShaderCompileFlags=lambda: SimpleNamespace(flags=[])),
         _capture_session_id="capture-a", _active_capture_token=(None, str(tmp_path / "frame.rdc")),
         _shared_shader_replacements={}, _replay=lambda callback: callback(ctrl),
         _resource_id_int=lambda value: value.number if isinstance(value, ResourceId) else 0,
         _shader_api_token=lambda controller: "vulkan",
-        _shader_raw_bytes=lambda reflection: reflection.raw,
+        _shader_raw_bytes=lambda reflection: reflection.rawBytes,
         _normalise_stage_name=lambda value: {"PS": "fragment"}.get(value, value),
         _compiled_shader_interface=lambda reflection: {"entryPoint": reflection.entryPoint},
         _physical_shader_interface=lambda interface: interface,
@@ -238,7 +238,7 @@ def test_inspect_accepts_matching_hash_and_preserves_profile_object_value(adapte
 def test_inspect_hash_lineage_requires_matching_capture_entry_and_bytes(adapter):
     driver, bridge, ctrl, params = adapter
     params["expectedOriginalSha256"] = "original-hash"
-    owner = {"expectedOriginalSha256": "original-hash", "candidateRawSha256": hashlib.sha256(ctrl.reflection.raw).hexdigest(),
+    owner = {"expectedOriginalSha256": "original-hash", "candidateRawSha256": hashlib.sha256(ctrl.reflection.rawBytes).hexdigest(),
              "captureSessionId": "capture-a", "entryPoint": ctrl.reflection.entryPoint}
     bridge._shared_shader_replacements[101] = owner
     assert driver.inspect(params)["shaderId"] == "101"
@@ -564,11 +564,11 @@ def test_foreign_change_to_preview_mode_is_an_ownership_change(adapter):
 
 def test_inspect_active_owned_preview_keeps_original_baseline_and_cache_identity(adapter):
     driver, _, ctrl, params = adapter
-    params["expectedOriginalSha256"] = hashlib.sha256(ctrl.reflection.raw).hexdigest()
+    params["expectedOriginalSha256"] = hashlib.sha256(ctrl.reflection.rawBytes).hexdigest()
     session = session_for(driver, params)
     initial = session["facts"]
     ctrl.state = override(True, replacement=401, target=0)
-    ctrl.reflection.raw = b"instrumented-preview"
+    ctrl.reflection.rawBytes = b"instrumented-preview"
     ctrl.reflection.entryPoint = "debug_wrapper"
     ctrl.reflection.debugInfo.compileFlags.flags = [SimpleNamespace(name="unexpected", value="replacement")]
     facts = driver.inspect(params, previous=session)
@@ -594,6 +594,6 @@ def test_inspect_different_event_does_not_reuse_previous_baseline(adapter):
     ctrl.actions.append(SimpleNamespace(eventId=29, flags=2, children=[]))
     session = session_for(driver, params)
     ctrl.event = 29
-    ctrl.reflection.raw = b"next-draw-shader"
+    ctrl.reflection.rawBytes = b"next-draw-shader"
     facts = driver.inspect(dict(params, eventId=29), previous=session)
     assert facts["compileIdentity"]["baselineSha256"] == hashlib.sha256(b"next-draw-shader").hexdigest()

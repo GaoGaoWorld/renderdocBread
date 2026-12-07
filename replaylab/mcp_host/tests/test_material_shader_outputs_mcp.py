@@ -228,7 +228,10 @@ def test_decode_returns_publishable_combined_row_and_physical_layout_receipt(
 
 
 def test_api_acp_share_registered_readonly_tool_and_effect_manifest():
-    from replaylab_agent.policy import AGENT_LOCAL_TOOLS, READ_ONLY_TOOLS, tool_effects, validate_registered_tool_effect_manifest
+    from replaylab_agent.policy import (
+        AGENT_LOCAL_TOOLS, NON_AGENT_HOST_TOOLS, READ_ONLY_TOOLS,
+        tool_effects, validate_registered_tool_effect_manifest,
+    )
     registered = frozenset(kwargs.get("name") or function.__name__
                            for function, unused, kwargs in server.mcp._registrations)
     assert {
@@ -239,7 +242,7 @@ def test_api_acp_share_registered_readonly_tool_and_effect_manifest():
     } <= registered
     assert "decode_material_shader_outputs" in registered & READ_ONLY_TOOLS
     assert not tool_effects("decode_material_shader_outputs")
-    assert validate_registered_tool_effect_manifest(registered) == registered - AGENT_LOCAL_TOOLS
+    assert validate_registered_tool_effect_manifest(registered) == registered - AGENT_LOCAL_TOOLS - NON_AGENT_HOST_TOOLS
 
 
 def test_renderdoc_graphics_api_enum_matches_same_platform_shader_map():

@@ -61,13 +61,11 @@ def _common_kwargs(profile: Profile, max_retries: int | None = None, *, openai_s
         if "timeout_seconds" in profile.options:
             kwargs["stream_chunk_timeout"] = kwargs["timeout"]
         else:
-            from httpx import Timeout
-
             # SSE keepalives can keep the socket active during long reasoning.
-            # Bound both parsed-content silence and a fully silent transport.
+            # Keep ``timeout`` numeric: OpenAI/LangChain perform arithmetic on it.
+            # The separate stream-chunk timeout bounds parsed-content silence.
             kwargs["stream_chunk_timeout"] = DEFAULT_OPENAI_STREAM_IDLE_SECONDS
-            kwargs["timeout"] = Timeout(DEFAULT_REQUEST_TIMEOUT_SECONDS,
-                                        read=DEFAULT_OPENAI_STREAM_IDLE_SECONDS)
+            kwargs["timeout"] = DEFAULT_REQUEST_TIMEOUT_SECONDS
     if "temperature" in profile.options:
         kwargs["temperature"] = float(profile.options["temperature"])
     return kwargs
@@ -84,6 +82,24 @@ def _thinking_budget(profile: Profile) -> int:
     return int(thinking_budget(profile))
 
 
+def _normalize_process_proxy_env() -> None:
+    """Strip bracketed IPv6 entries before httpx parses NO_PROXY.
+
+    A stale ``[::1]`` entry makes httpx/httpx2 read ``:1]`` as a port and abort
+    every model request. Normalize the process environment in place so both the
+    OpenAI SDK and LangChain see the same valid exclusion list.
+    """
+
+    import os
+
+    for name in ("NO_PROXY", "no_proxy"):
+        value = os.environ.get(name)
+        if not value:
+            continue
+        parts = [part.strip().strip("[]") for part in value.split(",") if part.strip()]
+        os.environ[name] = ",".join(dict.fromkeys([*parts, "localhost", "127.0.0.1", "::1"]))
+
+
 def build_chat_model(
     profile: Profile,
     *,
@@ -94,6 +110,7 @@ def build_chat_model(
 ) -> Any:
     """A LangChain ``BaseChatModel`` for *profile* (no request is made)."""
 
+    _normalize_process_proxy_env()
     profile.validate()
     if max_retries is not None and (type(max_retries) is not int or not 0 <= max_retries <= 10):
         raise ConfigurationError("max_retries must be an integer from 0 to 10")
@@ -162,8 +179,13 @@ def build_chat_model(
         elif effort is not None:
             kwargs["reasoning_effort"] = str(effort)
         from .openai_compatibility import compatible_chat_model
+        # ChatOpenAI documents that it does not preserve provider-specific reasoning fields.
+        # DeepSeek and other OpenAI-compatible endpoints stream their chain of thought in
+        # `reasoning_content`, so use the subclass that keeps it when the package is present.
+        from .reasoning_shim import install_reasoning_shim
+        chat_class = install_reasoning_shim() or module.ChatOpenAI
         return compatible_chat_model(
-            module.ChatOpenAI, kwargs, require_reasoning_effort=bool(reasoning_effort)
+            chat_class, kwargs, require_reasoning_effort=bool(reasoning_effort)
         )
 
     if protocol == "anthropic-messages":

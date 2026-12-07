@@ -101,6 +101,8 @@ private slots:
   void on_saveSettings_clicked();
   void on_loadSettings_clicked();
   void on_loadLastCapture_clicked();
+  void on_savedProfiles_clicked();
+  void on_checkEnvironment_clicked();
 
   void on_launch_clicked();
 

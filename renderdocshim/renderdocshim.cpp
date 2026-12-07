@@ -49,16 +49,21 @@ typedef void(__cdecl *pINTERNAL_SetDebugLogFile)(const char *logfile);
 #define LOGPRINT(txt) OutputDebugStringW(txt)
 #endif
 
-void CheckHook()
+typedef LRESULT(WINAPI *pCallNextHookEx)(HHOOK, int, WPARAM, LPARAM);
+
+static volatile LONG g_HookChecked = 0;
+
+static bool CheckHook()
 {
+  bool keepLoaded = false;
   ShimData *data = NULL;
 
   HANDLE datahandle = OpenFileMappingA(FILE_MAP_READ, FALSE, GLOBAL_HOOK_DATA_NAME);
 
   if(datahandle == NULL)
   {
-    LOGPRINT(L"renderdocshim: can't open global data\n");
-    return;
+    LOGPRINT(L"BreadShim: can't open global data\n");
+    return false;
   }
 
   data = (ShimData *)MapViewOfFile(datahandle, FILE_MAP_READ, 0, 0, sizeof(ShimData));
@@ -66,20 +71,22 @@ void CheckHook()
   if(data == NULL)
   {
     CloseHandle(datahandle);
-    LOGPRINT(L"renderdocshim: can't map global data\n");
-    return;
+    LOGPRINT(L"BreadShim: can't map global data\n");
+    return false;
   }
+
+  keepLoaded = (data->flags & RDC_SHIM_FLAG_KEEP_LOADED) != 0;
 
   if(data->pathmatchstring[0] == 0 || data->pathmatchstring[1] == 0 ||
      data->pathmatchstring[2] == 0 || data->pathmatchstring[3] == 0)
   {
-    LOGPRINT(L"renderdocshim: invalid pathmatchstring: '");
+    LOGPRINT(L"BreadShim: invalid pathmatchstring: '");
     LOGPRINT(data->pathmatchstring);
     LOGPRINT(L"'\n");
 
     UnmapViewOfFile(data);
     CloseHandle(datahandle);
-    return;
+    return keepLoaded;
   }
 
   // no new[], need to use VirtualAlloc
@@ -100,7 +107,7 @@ void CheckHook()
 
     if(find >= 0)
     {
-      LOGPRINT(L"renderdocshim: Hooking into '");
+      LOGPRINT(L"BreadShim: Hooking into '");
       LOGPRINT(exepath);
       LOGPRINT(L"', based on '");
       LOGPRINT(data->pathmatchstring);
@@ -111,13 +118,13 @@ void CheckHook()
       if(data->customdll[0] != 0)
       {
         dllToLoad = data->customdll;
-        LOGPRINT(L"renderdocshim: Using custom DLL: ");
+        LOGPRINT(L"BreadShim: Using custom DLL: ");
         LOGPRINT(data->customdll);
         LOGPRINT(L"\n");
       }
       else
       {
-        LOGPRINT(L"renderdocshim: Using default rdocpath: ");
+        LOGPRINT(L"BreadShim: Using default rdocpath: ");
         LOGPRINT(data->rdocpath);
         LOGPRINT(L"\n");
       }
@@ -145,7 +152,7 @@ void CheckHook()
     }
     else
     {
-      LOGPRINT(L"renderdocshim: NOT Hooking into '");
+      LOGPRINT(L"BreadShim: NOT Hooking into '");
       LOGPRINT(exepath);
       LOGPRINT(L"', based on '");
       LOGPRINT(data->pathmatchstring);
@@ -156,21 +163,43 @@ void CheckHook()
   }
   else
   {
-    LOGPRINT(L"renderdocshim: Failed to allocate exepath\n");
+    LOGPRINT(L"BreadShim: Failed to allocate exepath\n");
   }
 
   UnmapViewOfFile(data);
   CloseHandle(datahandle);
+  return keepLoaded;
 }
 
 DWORD WINAPI CheckHookThread(LPVOID param)
 {
-  CheckHook();
+  bool keepLoaded = false;
+  if(InterlockedCompareExchange(&g_HookChecked, 1, 0) == 0)
+    keepLoaded = CheckHook();
+
+  if(keepLoaded)
+    return 0;
 
   // this makes sure that we remove the reference to the shim dll and unload from
   // the target process. That minimises the impact of having the dll inserted into
   // every process
   FreeLibraryAndExitThread((HMODULE)param, 0);
+  return 0;
+}
+
+extern "C" __declspec(dllexport) LRESULT CALLBACK RdcShimWindowHookProc(int code, WPARAM wParam,
+                                                                        LPARAM lParam)
+{
+  if(InterlockedCompareExchange(&g_HookChecked, 1, 0) == 0)
+    CheckHook();
+
+  HMODULE user32 = GetModuleHandleA("user32.dll");
+  if(user32)
+  {
+    pCallNextHookEx next = (pCallNextHookEx)GetProcAddress(user32, "CallNextHookEx");
+    if(next)
+      return next(NULL, code, wParam, lParam);
+  }
   return 0;
 }
 
@@ -182,7 +211,9 @@ BOOL APIENTRY dll_entry(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpRese
 
     // create a thread so that we can perform more complex actions (DllMain must be minimal
     // in size, even this is a bit dodgy).
-    CreateThread(NULL, 0, CheckHookThread, (LPVOID)hModule, 0, NULL);
+    HANDLE hThread = CreateThread(NULL, 0, CheckHookThread, (LPVOID)hModule, 0, NULL);
+    if(hThread)
+      CloseHandle(hThread);
   }
 
   return TRUE;

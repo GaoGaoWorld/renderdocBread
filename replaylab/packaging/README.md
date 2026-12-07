@@ -1,9 +1,21 @@
 # Bread runtime packaging
 
-Before packaging, read [RELEASE_REQUIREMENTS.md](RELEASE_REQUIREMENTS.md) and the
+Before packaging, read the [shared release configuration](BreadUltra.package.json),
+[RELEASE_REQUIREMENTS.md](RELEASE_REQUIREMENTS.md), and the
 [sealed dependency and redistribution inventory](../dependencies/README.md).
-These are standing release requirements, also linked from the root `AGENTS.md` and
-`CLAUDE.md`.
+Use `portableLayout`, `versioning`, `autoUpdate`, and `releaseWorkflow` in the JSON as
+the shared policy for agents and scripts. Check it from the repository root with this command.
+
+```powershell
+python replaylab/packaging/release_policy.py --check
+```
+
+The repository instructions for [AGENTS.md clients](../../AGENTS.md),
+[Claude Code](../../CLAUDE.md), [Gemini CLI](../../GEMINI.md),
+[GitHub Copilot](../../.github/copilot-instructions.md), and
+[Cursor project rules](../../.cursor/rules/release-policy.mdc) lead to the same files.
+When a client omits automatic instruction discovery, open `AGENTS.md` and `CLAUDE.md`
+from the checkout and follow their links.
 
 Start packaging only after the user explicitly authorizes it for the current
 task. Keep work under development uncommitted on its local branch. Obtain
@@ -22,15 +34,27 @@ do not require rebuilding an existing release.
 
 ## RenderDocBread portable Windows release
 
-Double-click `PACKAGE_RENDERDOCBREAD.cmd` in the repository root, or run
-`./replaylab/packaging/Build-RenderDocBread.ps1`. The standard package writes
+From an elevated PowerShell in the repository root, run `./PACKAGE_BREADULTRA.cmd`
+or `./replaylab/packaging/Build-BreadUltra.ps1`. The standard package writes
 `dist/RenderDocBread-<version>-win-x64.zip` and its `.sha256` file using the frozen
-Host version. Other package profiles use timestamped names. The executable is
-`RenderDocBread.exe`. The archive has one enclosing `RenderDocBread` directory.
+Host version. Other package profiles use timestamped names. Start the application with
+`RenderDocBread.exe`, which launches the adjacent `RdcBread.exe`. The archive has one
+enclosing `RenderDocBread` directory containing `RenderDocBread.manifest.json` and
+`RenderDocBread.portable`. The main window and Windows executable metadata use `RdcBread`.
+Both executables embed the `requireAdministrator` execution level configured in
+`portableLayout.windowsUacExecutionLevel`. Windows applies normal UAC consent or credential
+prompts when starting either executable from a non-elevated session. The launcher starts
+the main application with its elevated token. Packaging reads both embedded manifests
+and uses the elevated build session for the real startup tests.
+The `portableLayout.launcherInstanceSmokeCount` check starts `RenderDocBread.exe`
+twice in the same isolated profile and requires two distinct, simultaneously visible
+`RdcBread` processes with elevated tokens.
+The packaged `renderdoc.dll` is the matching `BreadCore.dll` compatibility copy required by
+installed update helpers.
 Publish an update using the `autoUpdate` values in the package configuration and
 the [automatic update release contract](RELEASE_REQUIREMENTS.md#自动更新发布约定).
 
-Release identity follows `versioning` in `RenderDocBread.package.json`:
+Release identity follows `versioning` in `BreadUltra.package.json`:
 `<integrated RenderDoc major>.<integrated RenderDoc minor>.<extensionRevision>`.
 The first two components come from `renderdoc/api/replay/version.h`, never the
 latest online release. Keep the extension revision increasing across upstream
@@ -46,11 +70,11 @@ the release manifest. A stale native EXE is rejected, including with skip-build
 options. Existing `1.13.xxx` updater versions remain numerically comparable with
 the new `1.46.xxx` series; do not rename historical tags or release archives.
 
-`RenderDocBread.package.json` is the checked-in release configuration. Paths in this
+`BreadUltra.package.json` is the checked-in release configuration. Paths in this
 configuration are relative to the repository or application; release manifests contain
 relative paths and hashes. Assembly uses an allowlist and a private OS temporary directory.
 It never deploys to the running application's directory or stops any process. Native build
-output is isolated under `output/RenderDocBread-native`; native project references and
+output is isolated under `output/BreadUltra-native`; native project references and
 matching Python bindings are built from source, including after a clean checkout.
 The packaging and Development entry points enable optimized replay drivers by
 default. `-DisableReplayOptimization` produces an explicit unoptimized control;
@@ -70,9 +94,15 @@ publish. Package assembly does not use a developer's account or fetch dependenci
 
 Optional parameters include `-BuildInputRoot`, `-ApplicationDirectory`, `-Destination`,
 `-PythonExecutable`, `-QtBin`, `-CapabilitiesDirectory`, `-UexSource`,
-`-UexPublishDirectory`, `-DotNetExecutable`, and `-AuditOnly`. `-SkipNativeBuild` and `-SkipRuntimeBuild` explicitly reuse previous builds;
+`-UexPublishDirectory`, `-DotNetExecutable`, `-RuntimeDirectory`, and `-AuditOnly`. `-SkipNativeBuild` and `-SkipRuntimeBuild` explicitly reuse existing build outputs;
 omit them for a release of the current source. No force switch can bypass the release audit.
 `New-BreadPackage.ps1` remains a compatibility entry point for packaging previous builds.
+
+To freeze the portable hosts in a non-elevated shell, run `Build-ReplayLabRuntime.ps1`
+with the sealed Python executable, `-PortableHosts` and a dedicated `-OutputDirectory`.
+Then run `Build-BreadUltra.ps1 -SkipRuntimeBuild -RuntimeDirectory <that-directory>`
+from the elevated packaging shell. The packaging audit verifies the runtime version,
+source fingerprint, and file hashes before creating the ZIP.
 
 For a low-space checkout, `Build-ReplayLabRuntime.ps1` accepts
 `-TemporaryBuildRoot` naming a `bread-runtime-*` directory directly under the system
@@ -95,13 +125,30 @@ remain explicit build choices, not automatic fallbacks for missing dependencies.
 
 For an update with unchanged native dependencies, build the runtime, then use
 `build_compact_release.py --base <verified-release.zip> --runtime <runtime-output>
---gui <built-RenderDocBread.exe> --output <new-release.zip> --receipt <receipt.json>`.
+--gui <built-RdcBread.exe> --output <new-release.zip> --receipt <receipt.json>`.
+Use the matching built `RenderDocBread.exe` alongside that GUI.
 Omitting `--capabilities` uses the configured standard snapshot. The script rewrites a fresh archive,
 verifies every byte and the current frozen-source fingerprint, and never leaves
 unreachable superseded payloads in the ZIP. Extract into a private OS temporary
 directory and run the normal audit/compiler/relocation smoke checks before
 delivery. Native or dependency changes use the full build/audit/smoke path.
 The old append-based finalizer is not suitable for shrinking a release.
+
+The complete build checks the exact standard ZIP against its manifest before naming
+the final assets. Independently verify a ZIP and its companion checksum on any
+platform with the following command. Keep the receipt with the build records.
+
+```powershell
+python replaylab/packaging/verify_release_archive.py --archive <zip> --output <receipt.json>
+```
+
+From an elevated terminal, run the Windows archive relocation check with
+`verify_compact_release.py --receipt <receipt.json> --output <relocation-report.json>`.
+When the update path changes, also test
+the final ZIP using the latest public package's original installer in a disposable Windows
+installation. Record the source and target versions, ZIP SHA-256, actual restarted `RdcBread`
+window, retained settings and user files, and staging cleanup. Follow the
+[update acceptance requirements](RELEASE_REQUIREMENTS.md#自动更新发布约定).
 
 The package includes the canonical Python bridge, every current repository skill folder and its references,
 frozen AI/MCP/internal/Shader hosts, Shader compilers and navigation server, UnityPy,
@@ -128,11 +175,12 @@ registry, environment and machine-specific `.pth` discovery. Installed Unity pro
 that co-located interpreter through Bread's existing project-scoped MCP route; no recipient
 Python/uv download is needed. The ordinary development install retains its on-demand setup.
 
-The marker `RenderDocBread.portable` selects the bundled AI host and dedicated UI settings
-under `%LOCALAPPDATA%/RenderDocBread/ui`, avoiding another RenderDoc UI profile or a source
-venv/PATH host. Existing Bread data/connection paths under `%LOCALAPPDATA%/ReplayLab` remain
-compatible. It does not register file associations, install a Vulkan layer, enable global
-hooks or change the registry during extraction/startup. Vulkan capture may still require an
+The marker `RenderDocBread.portable` selects the bundled AI host and dedicated UI settings.
+New portable profiles use `%LOCALAPPDATA%/BreadUltra/ui`. Existing portable profiles such as
+`%LOCALAPPDATA%/RenderDocBread/ui` keep their settings, including values migrated from
+`renderdoc.conf` to `BreadUltra.conf`. Existing Bread data and connection paths under
+`%LOCALAPPDATA%/ReplayLab` remain compatible. Extraction and startup leave file associations,
+Vulkan layers, global hooks, and registry settings untouched. Vulkan capture may still require an
 explicit capture-layer registration; replay needs no registration. The build-side checks
 cover relocated startup with a restricted PATH, frozen imports, exact runtime hashes,
 DXC capabilities, navigation-server integrity and path/privacy scans. Windows 10 22H2 and
@@ -141,7 +189,7 @@ on both systems remain separate validation, not a claim made by the packaging sc
 
 The release smoke also opens the real main window without a pre-set
 `RENDERDOC_CONFIG_DIR`, using isolated ASCII, Chinese and supplementary-Unicode
-user directories. It verifies both `UI.config` and the core's `renderdoc.conf`
+user directories. It verifies both `UI.config` and the core's `BreadUltra.conf`
 under the automatic portable profile, plus preservation of an explicit Unicode
 override. Run this gate separately with
 `python replaylab/packaging/verify_portable_profile.py --application <portable-directory>`.
@@ -529,7 +577,7 @@ Windows SDK, and x64 .NET SDK 10.0.302. Restore with:
 
 ```powershell
 ./replaylab/packaging/Restore-BuildEnvironment.ps1
-./replaylab/packaging/Build-RenderDocBread.ps1
+./replaylab/packaging/Build-BreadUltra.ps1
 ```
 
 Restoration verifies the archived inputs and creates a separate environment
@@ -548,7 +596,7 @@ upstream issues separately.
 They are build options, never recipient-machine dependencies. The canonical
 archives remain read-only. Keep at least 20 GB free for a native build and
 staging, in addition to Git and sealed-archive storage. Native artifacts still use
-`output/RenderDocBread-native`; use a separate checkout on a larger volume
+`output/BreadUltra-native`; use a separate checkout on a larger volume
 when the source volume is full.
 
 `-SkipNativeBuild` requires an explicit read-only `-ApplicationDirectory`.

@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import tempfile
 
+from package_portable import PORTABLE_LAYOUT, RELEASE_GUI, RELEASE_MARKER
+
 
 @contextmanager
 def discard_generated_bytecode(application):
@@ -43,7 +45,7 @@ def profile_environment(base, root, explicit=False):
     env['HOME'] = env['USERPROFILE']
     env['PATH'] = str(Path(base.get('SystemRoot', 'C:/Windows')) / 'System32')
     expected = (root / 'explicit-配置-😀') if explicit else (
-        Path(env['LOCALAPPDATA']) / 'RenderDocBread/ui')
+        Path(env['LOCALAPPDATA']) / PORTABLE_LAYOUT['defaultProfileDirectory'])
     if explicit:
         env['RENDERDOC_CONFIG_DIR'] = str(expected)
     env['BREAD_PROFILE_SMOKE_EXPECTED'] = str(expected)
@@ -55,7 +57,7 @@ def verify(application):
     if os.name != 'nt':
         raise RuntimeError('Portable Unicode profile validation requires Windows')
     application = Path(application).resolve()
-    if not (application / 'RenderDocBread.portable').is_file():
+    if not (application / RELEASE_MARKER).is_file():
         raise ValueError('Profile validation requires the actual portable package marker')
     fixture = Path(__file__).parent / 'tests/fixtures/portable_profile.py'
     checks = []
@@ -74,22 +76,26 @@ def verify(application):
             }), encoding='utf-8')
             before = (expected / 'UI.config').read_bytes()
             from windows_profile_process import run_gui
-            code = run_gui(application / 'RenderDocBread.exe', fixture, env)
+            code = run_gui(application / RELEASE_GUI, fixture, env)
             output = root / 'result.json'
             evidence = json.loads(output.read_text(encoding='utf-8')) if output.is_file() else {}
             if code or not evidence.get('ok'):
                 raise ValueError(f'Portable profile {name} failed (exit {code}): {evidence}')
+            window_title = evidence.get('windowTitle', '')
+            if not window_title.startswith(PORTABLE_LAYOUT['mainExecutableLabel'] + ' '):
+                raise ValueError(f'Portable profile {name} has an unexpected main window title: {window_title!r}')
             if not (expected / 'UI.config').is_file():
                 raise ValueError(f'Portable profile {name} did not save UI.config on normal exit')
             if (expected / 'UI.config').read_bytes() == before:
                 raise ValueError(f'Portable profile {name} did not update its initial UI settings')
             ui_configs = list(root.rglob('UI.config'))
-            core_configs = list(root.rglob('renderdoc.conf'))
-            if ui_configs != [expected / 'UI.config'] or core_configs != [expected / 'renderdoc.conf']:
+            core_configs = list(root.rglob('BreadUltra.conf')) + list(root.rglob('renderdoc.conf'))
+            if ui_configs != [expected / 'UI.config'] or core_configs != [expected / 'BreadUltra.conf']:
                 raise ValueError(f'Portable profile {name} wrote configuration outside its expected root: '
                                  f'UI={ui_configs}, core={core_configs}, expected={expected}')
             checks.append({'profile': name, 'explicitOverride': explicit,
-                           'mainWindowVisible': True, 'uiConfigSaved': True, 'coreConfigSaved': True})
+                           'mainWindowVisible': True, 'windowTitle': window_title,
+                           'uiConfigSaved': True, 'coreConfigSaved': True})
             print(f'Portable profile passed: {ascii(name)}', flush=True)
     return checks
 

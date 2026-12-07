@@ -42,4 +42,7 @@ public:
   // Exposed for diagnostics and tests. Both return an empty string for an empty capture path.
   static QString NormalizedCapturePath(const QString &capturePath);
   static QString StoragePathForCapture(const QString &capturePath);
+  //! Store used when a conversation belongs to no capture. Always loaded, so a
+  //! general chat survives opening and closing any capture.
+  static QString GlobalStoragePath();
 };

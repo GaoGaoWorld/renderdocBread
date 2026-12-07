@@ -16,7 +16,7 @@ def fingerprint():
                                    "replaylab/packaging/Build-ReplayLabRuntime.ps1",
                                    "replaylab/packaging/host_runtime.py",
                                    "replaylab/packaging/version_policy.py",
-                                   "replaylab/packaging/RenderDocBread.package.json",
+                                   "replaylab/packaging/BreadUltra.package.json",
                                    "renderdoc/api/replay/version.h",
                                    "replaylab/dependencies/build-requirements.lock"))
     digest = hashlib.sha256()

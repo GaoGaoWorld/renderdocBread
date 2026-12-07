@@ -13,7 +13,7 @@ def test_automatic_profile_does_not_inherit_a_config_override(tmp_path):
         'LOCALAPPDATA': 'C:/real', 'SystemRoot': 'C:/Windows'}, root)
     assert 'RENDERDOC_CONFIG_DIR' not in env
     assert 'REPLAYLAB_CONFIG_DIR' not in env and 'PYTHONPATH' not in env
-    assert expected == root / 'user/AppData/Local/RenderDocBread/ui'
+    assert expected == root / 'user/AppData/Local/BreadUltra/ui'
     assert env['BREAD_PROFILE_SMOKE_EXPECTED'] == str(expected)
     assert Path(env['LOCALAPPDATA']).is_dir()
     assert env['PATH'] == str(Path('C:/Windows/System32'))

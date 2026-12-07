@@ -181,6 +181,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--context-file", type=Path)
     run.add_argument("--live-context", action="store_true")
     run.add_argument("--instance-id", default="")
+    run.add_argument("--live-capture-instance-id", default="")
     run.add_argument("--task-id", default="")
     run.add_argument(
         "--conversation-id",
@@ -264,12 +265,15 @@ def _parser() -> argparse.ArgumentParser:
     connect = subscription_commands.add_parser("connect")
     connect.add_argument("--profile", required=True)
     connect.add_argument("--flow", choices=("browser", "device"), default="browser")
+    connect.add_argument("--reauthenticate", action="store_true")
+    connect.add_argument("--show-account-email", action="store_true")
     connect.add_argument("--timeout", type=float, default=600.0)
     connect.add_argument("--start-gated", action="store_true", required=True)
     connect.add_argument("--json", action="store_true")
     test = subscription_commands.add_parser("test")
     test.add_argument("--profile", required=True)
     test.add_argument("--timeout", type=float, default=60.0)
+    test.add_argument("--show-account-email", action="store_true")
     test.add_argument("--start-gated", action="store_true", required=True)
     test.add_argument("--json", action="store_true")
 
@@ -525,6 +529,7 @@ def _print_presets(as_json: bool) -> int:
 
 def _profile_wire(profile: Profile, *, active: bool) -> dict[str, Any]:
     return {
+        "supportsLiveCapture": True,
         "id": profile.id,
         "title": profile.title or profile.id,
         "active": active,
@@ -1181,6 +1186,14 @@ async def _subscription_command(
         elif payload.get("message"):
             print(payload["message"], flush=True)
 
+    def account_identity(result: Any) -> dict[str, str]:
+        # Only send verified identity in the settings dialog's opt-in, private process pipe.
+        if args.json and args.show_account_email:
+            email = getattr(result, "account_email", "")
+            if email:
+                return {"accountEmail": email}
+        return {}
+
     backend = (backend_factory or SubscriptionBackend)(profile, timeout=timeout, emit=emit)
     start = asyncio.Event()
     cancel = asyncio.Event()
@@ -1245,7 +1258,10 @@ async def _subscription_command(
                 messageId="subscription.sign-in-started",
                 messageArgs=[],
             )
-            result = await backend.connect(args.flow, cancel)
+            if args.reauthenticate:
+                result = await backend.connect(args.flow, cancel, reauthenticate=True)
+            else:
+                result = await backend.connect(args.flow, cancel)
             backend.event(
                 "testCompleted",
                 "ok" if result.authenticated else "failed",
@@ -1258,6 +1274,7 @@ async def _subscription_command(
                 modelReasoningEfforts=getattr(result, "model_reasoning_efforts", {}),
                 account=result.account,
                 testCompleted=True,
+                **account_identity(result),
             )
             backend.event(
                 "subscriptionCompleted",
@@ -1293,6 +1310,7 @@ async def _subscription_command(
                 modelReasoningEfforts=getattr(result, "model_reasoning_efforts", {}),
                 account=result.account,
                 testCompleted=True,
+                **account_identity(result),
             )
         else:  # pragma: no cover - argparse constrains this value
             raise AssertionError(args.subscription_command)
@@ -1336,7 +1354,22 @@ def _validate_frozen_context(value: dict[str, Any]) -> None:
         raise ValueError("frozen context snapshot content hash does not match")
 
 
-def _read_context(args: argparse.Namespace) -> tuple[dict[str, Any], str, str]:
+def _read_context(args: argparse.Namespace, owner_pid: int | None = None) -> tuple[dict[str, Any], str, str]:
+    live_capture_id = str(getattr(args, "live_capture_instance_id", "") or "").strip()
+    if live_capture_id:
+        if args.instance_id:
+            raise ValueError("capture-only context cannot combine --instance-id and --live-capture-instance-id")
+        instance = BridgeClient().select_instance(live_capture_id)
+        if instance.capture_loaded:
+            raise ValueError("the selected qrenderdoc instance has a loaded capture")
+        return {}, instance.id, ""
+    if owner_pid is not None and not args.context_file and not args.live_context and not args.instance_id:
+        owned = [
+            item for item in BridgeClient().instances()
+            if item.pid == owner_pid and not item.capture_loaded
+        ]
+        if len(owned) == 1:
+            return {}, owned[0].id, ""
     if args.context_file and args.live_context:
         raise ValueError("choose either --context-file or --live-context")
     if args.context_file:

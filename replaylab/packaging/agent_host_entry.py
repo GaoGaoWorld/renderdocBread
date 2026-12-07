@@ -20,9 +20,30 @@ def _is_regular_unlinked_file(path: Path) -> bool:
     )
 
 
+def _normalize_proxy_env() -> None:
+    """修掉会让 httpx 崩溃的代理环境变量写法。
+
+    某些代理工具会往子进程环境里塞 ``NO_PROXY=...,[::1]``。方括号是 URL 里的
+    IPv6 写法，但 NO_PROXY 只认裸地址；httpx 解析时会把 ``:1]`` 当端口，
+    抛 ``InvalidURL: Invalid port``，导致「获取模型」和所有出网请求失败。
+
+    这里统一去掉方括号，并确保 HTTP(S)_PROXY 只保留一份（MSBuild 那类 .NET
+    程序会因为大小写重复而拒绝启动子进程）。
+    """
+    for key in ("NO_PROXY", "no_proxy", "HTTP_PROXY", "http_proxy",
+                "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        value = os.environ.get(key)
+        if not value:
+            continue
+        cleaned = value.replace("[", "").replace("]", "")
+        if cleaned != value:
+            os.environ[key] = cleaned
+
+
 def _configure_process() -> None:
     """Keep JSON and protocol streams independent of the Windows code page."""
 
+    _normalize_proxy_env()
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     os.environ.setdefault("PYTHONUTF8", "1")
     for stream in (sys.stdin, sys.stdout, sys.stderr):

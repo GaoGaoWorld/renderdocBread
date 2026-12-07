@@ -324,12 +324,12 @@ VkCommandBuffer WrappedVulkan::GetInitStateCmd()
 
     if(IsReplayMode(m_State))
     {
-      VkMarkerRegion::Begin("!!!!RenderDoc Internal: ApplyInitialContents batched list",
+      VkMarkerRegion::Begin("!!!!BreadUltra Internal: ApplyInitialContents batched list",
                             initStateCurCmd);
     }
     else
     {
-      VkMarkerRegion::Begin("!!!!RenderDoc Internal: PrepareInitialContents batched list",
+      VkMarkerRegion::Begin("!!!!BreadUltra Internal: PrepareInitialContents batched list",
                             initStateCurCmd);
     }
   }

@@ -1082,7 +1082,8 @@ void LibraryHooks::RegisterFunctionHook(const char *libraryName, const FunctionH
   }
 
   // IAT hook
-  std::cout << "IAT hook " << libraryName << "\t-\t" << hook.function.c_str() << std::endl;
+  std::cout << "[Bread] import bind " << libraryName << "\t-\t" << hook.function.c_str()
+            << std::endl;
   s_HookData->DllHooks[strlower(rdcstr(libraryName))].FunctionHooks.push_back(hook);
 }
 

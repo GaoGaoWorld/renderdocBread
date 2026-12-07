@@ -30,7 +30,7 @@ def fallback_codex_home(primary: Path, environment) -> Path:
     root = Path(local).expanduser() if local else Path.home() / ".local/share"
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", primary.name) or primary.name in {".", ".."}:
         raise ValueError("Invalid managed profile identity")
-    return absolute(root / "RenderDocBread/provider-state/codex" / primary.name)
+    return absolute(root / "BreadUltra/provider-state/codex" / primary.name)
 
 
 def selected_codex_home(primary: Path, environment) -> Path:

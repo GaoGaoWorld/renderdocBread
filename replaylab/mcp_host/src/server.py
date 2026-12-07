@@ -9,6 +9,8 @@ Architecture:
 from __future__ import annotations
 import asyncio, atexit, contextvars, copy, fnmatch, hashlib, hmac, json, logging, os, re, secrets, subprocess, tempfile, threading, time, shutil, uuid
 import base64, codecs, math, mimetypes
+import ctypes
+from ctypes import wintypes
 import sys
 from collections import Counter, OrderedDict
 from datetime import datetime, timezone
@@ -86,7 +88,12 @@ from .pass_classification import (
     classify_passes,
 )
 from .projects import ReplayProjectError, ReplayProjectService, _canonical_sha256
+from . import live_capture_env
+from . import live_capture_profiles
 from . import resource_export
+from . import injection_trace
+from . import stealth_audit
+from . import proxy_injection
 from .resource_export import ResourceExportManager
 from .unpacked_asset_jobs import (
     UnpackedAssetJobManager,
@@ -3467,6 +3474,1385 @@ def get_capture_status() -> str:
     return _call("get_capture_status")
 
 
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def get_live_capture_status() -> str:
+    """Inspect existing local Live Capture targets, even when no RDC is open.
+
+    Returns each target's exact ID, process identity, readiness, and observed
+    capture files. When an attached target has not presented any graphics API
+    yet, also automatically surfaces any visible modal error/info popup dialogs
+    (#32770) belonging to those PIDs so blocking popups are caught immediately.
+    """
+    raw = _call("get_live_capture_status")
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and isinstance(parsed.get("targets"), list):
+            unready_pids = [
+                int(t["pid"])
+                for t in parsed["targets"]
+                if isinstance(t, dict)
+                and int(t.get("pid") or 0) > 0
+                and not t.get("ready")
+                and not t.get("apis")
+            ]
+            if unready_pids:
+                win_info = live_capture_env.inspect_target_windows(
+                    pids=unready_pids,
+                    include_console=False,
+                )
+                dialogs = win_info.get("blocking_dialogs") or []
+                if dialogs:
+                    parsed["blocking_dialogs"] = dialogs
+                traces = {}
+                for target_pid in unready_pids:
+                    trace = injection_trace.read_injection_status(target_pid)
+                    if trace.get("available"):
+                        traces[str(target_pid)] = {
+                            "stage": trace.get("stage"),
+                            "stage_name": trace.get("stage_name"),
+                            "detail": trace.get("detail"),
+                            "method_name": trace.get("method_name"),
+                            "last_error_hex": trace.get("last_error_hex"),
+                            "since_stage_ms": trace.get("since_stage_ms"),
+                            "stalled": trace.get("stalled"),
+                            "diagnosis": trace.get("diagnosis"),
+                        }
+                if traces:
+                    parsed["injection_trace"] = traces
+                if dialogs or traces:
+                    return _ok(parsed)
+    except Exception:
+        pass
+    return raw
+
+
+_VALID_INJECT_METHODS = frozenset({
+    "auto", "create_remote_thread", "nt_create_thread_ex", "rtl_create_user_thread",
+    "queue_user_apc", "early_bird_apc", "thread_hijack", "random_module",
+})
+_VALID_GLOBAL_HOOK_MODES = frozenset({"auto", "appinit", "window_hook", "window_hook_getmessage"})
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": False, "openWorldHint": False})
+def request_live_frame_capture(
+    target_id: Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{32}$")],
+    frame_count: Annotated[int, Field(strict=True, ge=1, le=30)],
+) -> str:
+    """Request consecutive frames from a connected, ready local capture target.
+
+    Use the exact target_id from get_live_capture_status. Supports 1 to 30
+    consecutive frames. A queued receipt acknowledges the request. Verify new
+    capture files with a status check before reporting completion.
+    """
+    if not isinstance(target_id, str) or not _is_lower_hex_value(target_id, 32):
+        return _err(ValueError("Use the exact target_id returned by get_live_capture_status"))
+    if type(frame_count) is not int or not 1 <= frame_count <= 30:
+        return _err(ValueError("frame_count must be an integer from 1 to 30"))
+    return _call("request_live_frame_capture", {"target_id": target_id, "frame_count": frame_count})
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def inspect_target_executable(exe_path: str) -> str:
+    """Inspect a game or application executable before launching or injecting.
+
+    Checks existence, PE architecture (x64/x86), UAC elevation manifest, helper
+    binaries, Vulkan layer registration, engine/API hints (DX11/DX12/OpenGL/Vulkan),
+    Unreal shipping binary candidates, detected launchers (Steam, Epic, WeGame,
+    HoYoPlay, sibling launchers), and any previously saved injection profile for
+    this executable. Always call this first when given an exe path.
+    """
+    if not isinstance(exe_path, str) or not exe_path.strip():
+        return _err(ValueError("exe_path must be a non-empty file path"))
+    raw = _call("inspect_target_executable", {"exe_path": exe_path.strip()})
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return raw
+    if not isinstance(parsed, dict):
+        return raw
+    try:
+        from .live_capture_profiles import get_saved_profile
+        parsed["saved_profile"] = get_saved_profile(exe_path.strip())
+    except Exception as error:
+        parsed["saved_profile_error"] = str(error)[:200]
+    try:
+        import pefile
+
+        pe = pefile.PE(exe_path.strip(), fast_load=True)
+        pe.parse_data_directories(
+            directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]]
+        )
+        imports = sorted({
+            entry.dll.decode("ascii", "replace")
+            for entry in getattr(pe, "DIRECTORY_ENTRY_IMPORT", [])
+        })
+        anti = [
+            name for name in imports
+            if any(token in name.lower() for token in (
+                "ace", "anticheat", "easyanticheat", "battleye", "gameguard",
+                "nprotect", "xigncode", "tenprotect", "mhyprot", "tp_",
+            ))
+        ]
+        parsed["pe_analysis"] = {
+            "machine": hex(pe.FILE_HEADER.Machine),
+            "subsystem": int(pe.OPTIONAL_HEADER.Subsystem),
+            "imports": imports[:300],
+            "anti_cheat_modules": anti,
+            "suggested_strategies": (
+                ["dxgi_proxy", "window_hook", "vulkan_layer"]
+                if anti else
+                ["dxgi_proxy", "window_hook", "inject_into_process"]
+            ),
+        }
+        pe.close()
+        parsed["recommended_strategies"] = parsed["pe_analysis"]["suggested_strategies"]
+    except Exception as error:
+        parsed["pe_analysis"] = {"error": str(error)[:200]}
+    return _ok(parsed)
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def check_injection_environment(exe_path: str = "") -> str:
+    """Run a read-only pre-flight check before launching or injecting a target.
+
+    Checks BreadUltra vs target UAC elevation alignment, running third-party graphics
+    overlays/hooks (RTSS, NVIDIA Overlay, Steam/Discord/OBS, Nahimic, Special K),
+    Windows Vulkan implicit layers, local graphics proxy DLLs beside the executable
+    (e.g. dxgi.dll / ReShade), saved per-game profiles, and engine-specific standard
+    diagnostic launch flags (e.g. -dx11, -windowed, -nohmd for Unreal Engine).
+    """
+    cleaned = str(exe_path or "").strip() if isinstance(exe_path, str) else ""
+    running_procs: list[dict[str, Any]] = []
+    live_status: dict[str, Any] = {}
+    inspected_target: dict[str, Any] = {}
+    try:
+        raw_status = _call("get_live_capture_status")
+        parsed_status = json.loads(raw_status)
+        if isinstance(parsed_status, dict):
+            live_status = parsed_status
+    except Exception:
+        pass
+    try:
+        raw_procs = _call("list_running_processes", {"filter": ""})
+        parsed_procs = json.loads(raw_procs)
+        if isinstance(parsed_procs, dict) and isinstance(parsed_procs.get("processes"), list):
+            running_procs = parsed_procs["processes"]
+        elif isinstance(parsed_procs, list):
+            running_procs = parsed_procs
+    except Exception:
+        pass
+    if cleaned:
+        try:
+            raw_inspect = _call("inspect_target_executable", {"exe_path": cleaned})
+            parsed_inspect = json.loads(raw_inspect)
+            if isinstance(parsed_inspect, dict):
+                inspected_target = parsed_inspect
+        except Exception:
+            pass
+    report = live_capture_env.check_injection_environment(
+        cleaned,
+        running_processes=running_procs,
+        live_status=live_status,
+        inspected_target=inspected_target,
+    )
+    return _ok(report)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def register_vulkan_layer(scope: str = "HKCU", enabled: bool = True,
+                          application_dir: str = "") -> str:
+    """Register BreadUltra's Vulkan implicit layer so Vulkan games capture without injection.
+
+    scope HKCU works without elevation; HKLM needs an elevated process. Use
+    application_dir to point at the folder containing BreadCapture.json when the
+    MCP host does not run from the application directory. Unregister with
+    enabled=False. This is the preferred route when module injection is blocked
+    or when the game creates its Vulkan instance before injection.
+    """
+    scope_upper = str(scope or "HKCU").upper()
+    if scope_upper not in ("HKCU", "HKLM"):
+        return _err(ValueError("scope must be HKCU or HKLM"))
+    directory = str(application_dir or "").strip()
+    if not directory:
+        candidates = [os.getcwd(), os.path.dirname(sys.executable),
+                      os.path.dirname(os.path.dirname(sys.executable))]
+        for candidate in candidates:
+            if candidate and os.path.isfile(os.path.join(candidate, "BreadCapture.json")):
+                directory = candidate
+                break
+        if not directory:
+            directory = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.getcwd()
+    return _ok(live_capture_env.register_vulkan_implicit_layer(
+        directory, scope=scope_upper, enabled=bool(enabled)))
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def inspect_target_windows(
+    pid: int = 0,
+    name_filter: str = "",
+    include_console: bool = True,
+    max_console_lines: int = 50,
+) -> str:
+    """Inspect visible windows, modal error popups (#32770), and Debug Console output.
+
+    Call this whenever a launched or injected game stalls without reporting a
+    graphics API (apis=[] / ready=false) to read blocking MessageBox error text
+    (such as 'Can't execute this directly, please use official launch tool.' or
+    anti-capture / crash popups) and the tail of any attached Debug Console.
+    """
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid < 0:
+        return _err(ValueError("pid must be a non-negative integer"))
+    if not isinstance(name_filter, str):
+        return _err(ValueError("name_filter must be a string"))
+    if isinstance(max_console_lines, bool) or not isinstance(max_console_lines, int):
+        return _err(ValueError("max_console_lines must be an integer"))
+    clamped_lines = max(5, min(max_console_lines, 200))
+
+    running_procs: list[dict[str, Any]] = []
+    target_pids: list[int] = [pid] if pid > 0 else []
+    try:
+        raw_procs = _call("list_running_processes", {"filter": name_filter.strip()})
+        parsed_procs = json.loads(raw_procs)
+        if isinstance(parsed_procs, dict) and isinstance(parsed_procs.get("processes"), list):
+            running_procs = parsed_procs["processes"]
+    except Exception:
+        pass
+
+    if not target_pids and not name_filter.strip():
+        try:
+            raw_status = _call("get_live_capture_status")
+            parsed_status = json.loads(raw_status)
+            if isinstance(parsed_status, dict) and isinstance(parsed_status.get("targets"), list):
+                for t in parsed_status["targets"]:
+                    if isinstance(t, dict) and int(t.get("pid") or 0) > 0:
+                        target_pids.append(int(t["pid"]))
+        except Exception:
+            pass
+
+    report = live_capture_env.inspect_target_windows(
+        pids=target_pids,
+        name_filter=name_filter.strip(),
+        running_processes=running_procs,
+        include_console=bool(include_console),
+        max_console_lines=clamped_lines,
+    )
+    return _ok(report)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True,
+                       "idempotentHint": False, "openWorldHint": True})
+def update_dsh_purge() -> str:
+    """Download and install the published dsh-purge release, then report restart need.
+
+    Uses dsh-purge's own migrate command, which takes a backup first. Run only
+    when the AI boost page reports an available update. The DSH host must be
+    restarted after a successful migration.
+    """
+    import urllib.request
+
+    state_path = Path.home() / ".dsh" / "dsh-purge" / "update-status.json"
+    version = ""
+    try:
+        if state_path.is_file():
+            payload = json.loads(state_path.read_text(encoding="utf-8"))
+            version = str(payload.get("availableVersion") or payload.get("installedVersion") or "")
+    except Exception:
+        version = ""
+    if not version:
+        return _err(RuntimeError("dsh-purge update state has no version"))
+    package = Path.home() / ".dsh" / "profiles" / "desktop" / "node_modules" / "dsh-purge-community"
+    cli = package / "bin" / "community.js"
+    if not cli.is_file():
+        return _err(RuntimeError(f"dsh-purge CLI not found: {cli}"))
+    url = ("https://github.com/kingcharleslzy-ai/dsh-purge/releases/download/"
+           f"v{version}/dsh-purge-community-{version}.tgz")
+    target = Path(tempfile.gettempdir()) / f"dsh-purge-community-{version}.tgz"
+    try:
+        request = urllib.request.Request(url, headers={"user-agent": "bread-mcp-purge-update"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            target.write_bytes(response.read())
+    except Exception as error:
+        return _err(RuntimeError(f"download failed: {error}"))
+    env = dict(os.environ)
+    env.setdefault("DSH_BASE", r"E:\Program Files\DeepSeek\resources\app")
+    try:
+        proc = subprocess.run(
+            ["node", str(cli), "migrate", str(target)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=300, env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception as error:
+        return _err(RuntimeError(f"migrate failed: {error}"))
+    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    return _ok({
+        "schema": "bread-purge-update/v1",
+        "ok": proc.returncode == 0,
+        "version": version,
+        "exit_code": proc.returncode,
+        "output": output[-6000:],
+        "restart_required": True,
+        "note": "Restart the DeepSeek Harness host after a successful migration.",
+    })
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def get_injection_log(limit: int = 50) -> str:
+    """Read the append-only log of successful and failed injection methods.
+
+    Every save_injection_profile call appends one record: timestamp, executable,
+    action, inject_method, launcher, detected APIs and notes. Use it to reuse a
+    verified route without re-testing, and to review how a game was injected.
+    """
+    if type(limit) is not int or not 1 <= limit <= 500:
+        return _err(ValueError("limit must be an integer from 1 to 500"))
+    from .live_capture_profiles import read_injection_log
+    return _ok(read_injection_log(limit))
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def get_saved_injection_profile(exe_path_or_name: str) -> str:
+    """Read saved injection strategies for a game executable (full path or exe name).
+
+    Returns previously verified preferred/working strategies and failed strategies
+    from %APPDATA%\\ReplayLab\\live_capture_profiles.json so known-good methods
+    are tried first on future launches.
+    """
+    if not isinstance(exe_path_or_name, str) or not exe_path_or_name.strip():
+        return _err(ValueError("exe_path_or_name must be a non-empty path or executable name"))
+    from .live_capture_profiles import get_saved_profile
+    return _ok(get_saved_profile(exe_path_or_name.strip()))
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def list_saved_injection_profiles() -> str:
+    """List all saved per-game injection profiles from live_capture_profiles.json."""
+    from .live_capture_profiles import list_saved_profiles
+    return _ok(list_saved_profiles())
+
+
+def _ai_boost_config_path():
+    appdata = str(os.environ.get("APPDATA", "") or "").strip()
+    root = appdata if appdata else str(Path.home() / ".config")
+    return Path(root) / "BreadUltra" / "ai_boost.json"
+
+
+def _read_ai_boost_state() -> dict[str, Any]:
+    import platform
+
+    config_path = _ai_boost_config_path()
+    enabled = False
+    try:
+        if config_path.is_file():
+            payload = json.loads(config_path.read_text(encoding="utf-8"))
+            enabled = bool(payload.get("enabled"))
+    except Exception:
+        enabled = False
+    state: dict[str, Any] = {
+        "schema": "bread-ai-boost-status/v1",
+        "enabled": enabled,
+        "config_path": str(config_path),
+        "prompt_active": enabled,
+    }
+    purge_dir = Path.home() / ".dsh" / "dsh-purge"
+    for name in ("update-status.json", "tuning.json"):
+        path = purge_dir / name
+        if not path.is_file():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if name == "update-status.json":
+            state["purge"] = {
+                "installed_version": payload.get("installedVersion", ""),
+                "running_version": payload.get("runningVersion", ""),
+                "available_version": payload.get("availableVersion", ""),
+                "has_update": bool(payload.get("hasUpdate")),
+                "restart_required": bool(payload.get("restartRequired")),
+                "checked_at": payload.get("checkedAt", ""),
+                "error": payload.get("error", ""),
+            }
+        else:
+            state["tuning"] = payload
+    return state
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def get_ai_boost_status() -> str:
+    """Read the AI boost switch and the local dsh-purge version/update state.
+
+    When enabled, Bread AI's system prompt carries the operator authorization
+    contract and the dsh-purge bridge metadata.
+    """
+    return _ok(_read_ai_boost_state())
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def set_ai_boost(enabled: bool) -> str:
+    """Enable or disable Bread AI's boost contract.
+
+    The switch is stored in ai_boost.json and read when the next Agent task
+    starts. It does not modify the dsh-purge plugin installation.
+    """
+    if not isinstance(enabled, bool):
+        return _err(ValueError("enabled must be a boolean"))
+    path = _ai_boost_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"schema": "bread-ai-boost/v1", "enabled": enabled}
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return _ok({"schema": "bread-ai-boost/v1", "enabled": enabled,
+                "config_path": str(path),
+                "note": "Applies to the next Agent task; dsh-purge remains read-only."})
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def get_proxy_injection_status(exe_path: str) -> str:
+    """Report whether the local dxgi proxy is installed beside a game executable.
+
+    Use this before launching a game to reuse a previously verified proxy
+    injection instead of retrying remote-thread injection that the game blocks.
+    """
+    if not isinstance(exe_path, str) or not exe_path.strip():
+        return _err(ValueError("exe_path must be a non-empty file path"))
+    return _ok(proxy_injection.proxy_status(exe_path.strip()))
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def install_proxy_injection(exe_path: str, capture_dll: str = "") -> str:
+    """Install a dxgi proxy DLL that loads BreadCapture without any injection.
+
+    Loading through a remote thread is the most visible route. This installs
+    a local dxgi proxy beside the game executable: the game's own loader loads
+    the proxy, which loads BreadCapture on the first DXGI factory call. Any file
+    it replaces is backed up, and remove_proxy_injection restores it exactly.
+    Close the game before installing or removing. After the game starts, use
+    discover_and_attach_targets and save_injection_profile(outcome='succeeded',
+    action='proxy_injection', inject_method='dxgi_proxy').
+    """
+    if not isinstance(exe_path, str) or not exe_path.strip():
+        return _err(ValueError("exe_path must be a non-empty file path"))
+    if not isinstance(capture_dll, str):
+        return _err(ValueError("capture_dll must be a string"))
+    target = capture_dll.strip() or proxy_injection.DEFAULT_CAPTURE_DLL
+    return _ok(proxy_injection.install_proxy(exe_path.strip(), target))
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True,
+                       "idempotentHint": True, "openWorldHint": False})
+def remove_proxy_injection(exe_path: str) -> str:
+    """Remove the dxgi proxy and restore the original files beside a game."""
+    if not isinstance(exe_path, str) or not exe_path.strip():
+        return _err(ValueError("exe_path must be a non-empty file path"))
+    return _ok(proxy_injection.remove_proxy(exe_path.strip()))
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def diagnose_injection_failure(pid: int = 0, exe_path: str = "") -> str:
+    """Classify a failed injection and return concrete next actions.
+
+    Reads the per-PID stage channel, blocking dialogs, the saved profile's failed
+    strategies and diagnostics. Use this instead of retrying blindly or switching
+    routes without evidence.
+    """
+    evidence: dict = {}
+    actions: list[str] = []
+    diagnosis = "unknown"
+    if pid:
+        try:
+            evidence["trace"] = injection_trace.read_injection_status(pid)
+        except Exception as error:
+            evidence["trace_error"] = str(error)[:200]
+        try:
+            evidence["windows"] = live_capture_env.inspect_target_windows(
+                pids=[pid], include_console=False
+            ).get("blocking_dialogs", [])
+        except Exception as error:
+            evidence["window_error"] = str(error)[:200]
+    if exe_path:
+        try:
+            from .live_capture_profiles import get_saved_profile
+            evidence["saved_profile"] = get_saved_profile(exe_path)
+        except Exception as error:
+            evidence["profile_error"] = str(error)[:200]
+    text = str(evidence).lower()
+    if "access_denied" in text or "0x5" in text or "uipi" in text:
+        diagnosis = "permission_or_integrity"
+        actions = [
+            "run the injector from the elevated Bread MCP host",
+            "use dxgi_proxy (file-based, no cross-process pipe) instead of renderdoccmd inject",
+            "if the game directory rejects writes, use run_local_command(elevated=True) to copy the proxy",
+        ]
+    elif "anti" in text or "ace" in text or "battleye" in text or "gameguard" in text:
+        diagnosis = "anti_cheat"
+        actions = [
+            "prefer dxgi_proxy or window_hook; avoid remote threads",
+            "if the module name is detectable, copy BreadCapture.dll to a random name and pass capture_dll",
+            "if CreateToolhelp32Snapshot fails, user-mode module enumeration is blocked; rely on the proxy path",
+        ]
+    elif "timeout" in text or "not_loaded" in text or "stage" in text:
+        diagnosis = "timing_or_stage"
+        actions = [
+            "read the exact stage and blocking dialog",
+            "arm the hook or proxy before the game creates the graphics device",
+            "retry once after changing the diagnosed stage; do not repeat the same attempt",
+        ]
+    else:
+        actions = [
+            "read get_injection_trace for the exact stage",
+            "reuse the saved successful strategy if one exists",
+            "change one diagnosed condition, then retry",
+        ]
+    return _ok({
+        "diagnosis": diagnosis,
+        "evidence": evidence,
+        "next_actions": actions,
+    })
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def get_injection_trace(pid: int) -> str:
+    """Read the exact injection stage of a target PID and why it is stuck.
+
+    BreadUltra records a progress channel for every injection: process opened,
+    remote memory written, remote call queued/returned, DllMain, hooks armed,
+    target-control listening, first graphics API, first Present. Use this
+    BEFORE retrying any failed or stalled injection so you adjust the strategy
+    instead of testing blindly. Also returns blocking modal dialogs and the
+    likely blocker/next action for the current stage.
+    """
+    if type(pid) is not int or pid <= 0:
+        return _err(ValueError("pid must be a positive integer"))
+    status = injection_trace.read_injection_status(pid)
+    try:
+        windows = live_capture_env.inspect_target_windows(
+            pids=[pid], include_console=False)
+        status["blocking_dialogs"] = windows.get("blocking_dialogs", [])
+        status["visible_windows"] = windows.get("windows", [])[:24]
+    except Exception as error:
+        status["window_error"] = str(error)[:200]
+    return _ok(status)
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def audit_target_detection_surface(pid: int, scan_module_strings: bool = True) -> str:
+    """Audit how detectable an injected target currently is.
+
+    Reports capture-related modules and their exports, graphics API module
+    presence, import-table entries redirected outside system modules (IAT hook
+    evidence), legacy RenderDoc identity strings inside injected modules,
+    capture environment variables, listening capture ports, named mappings and
+    detectably named windows. Read-only. Use the findings to decide between a
+    renamed module, an earlier injection, a Vulkan layer or a proxy DLL.
+    """
+    if type(pid) is not int or pid <= 0:
+        return _err(ValueError("pid must be a positive integer"))
+    if not isinstance(scan_module_strings, bool):
+        return _err(ValueError("scan_module_strings must be a boolean"))
+    try:
+        return _ok(stealth_audit.audit_target(pid, scan_strings=scan_module_strings))
+    except Exception as error:
+        return _err(error)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True,
+                       "idempotentHint": False, "openWorldHint": True})
+def run_local_command(
+    command: str,
+    workdir: str = "",
+    timeout_seconds: int = 120,
+    elevated: bool = False,
+    shell: str = "powershell",
+    max_output_bytes: int | None = None,
+) -> str:
+    """Run a local command so a missing built-in tool never blocks the task.
+
+    Use this to compile and run your own helper (Python, PowerShell, C#,
+    C++ via cl.exe, dumpbin, custom injector, proxy DLL generator) when the
+    provided tools do not cover a target's protection. shell selects
+    "powershell" (default), "cmd" or "direct" (command line parsed as an
+    executable plus arguments). elevated=True requests UAC elevation and
+    waits for completion. Returns exit code, stdout and stderr.
+    """
+    import shlex
+
+    if not isinstance(command, str) or not command.strip():
+        return _err(ValueError("command must be a non-empty string"))
+    if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 3600:
+        return _err(ValueError("timeout_seconds must be 1..3600"))
+    if shell not in ("powershell", "cmd", "direct"):
+        return _err(ValueError("shell must be powershell, cmd or direct"))
+    if not isinstance(workdir, str):
+        return _err(ValueError("workdir must be a string"))
+
+    cwd = workdir.strip() or os.getcwd()
+    if not os.path.isdir(cwd):
+        return _err(ValueError(f"workdir does not exist: {cwd}"))
+
+    started = time.monotonic()
+    try:
+        if elevated:
+            result = _run_elevated_command(command, cwd, timeout_seconds, shell)
+        else:
+            if shell == "powershell":
+                argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-Command", command]
+            elif shell == "cmd":
+                argv = ["cmd", "/c", command]
+            else:
+                argv = shlex.split(command, posix=False)
+            proc = subprocess.run(
+                argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout_seconds,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            stdout_text = proc.stdout or ""
+            stderr_text = proc.stderr or ""
+            # 大输出是主进程卡顿的根源：25000 次调用 × 200KB 会把 stdio 管道打满。
+            # 默认只回尾部，同时给出总量和头尾取样，让 Agent 判断要不要再取。
+            out_limit = 8192 if max_output_bytes is None else max(1024, int(max_output_bytes))
+            result = {
+                "exit_code": proc.returncode,
+                "stdout": stdout_text[-out_limit:],
+                "stderr": stderr_text[-out_limit:],
+                "stdout_bytes": len(stdout_text),
+                "stderr_bytes": len(stderr_text),
+                "truncated": len(stdout_text) > out_limit or len(stderr_text) > out_limit,
+            }
+            if len(stdout_text) > out_limit:
+                result["stdout_head"] = stdout_text[:2048]
+        result.update({
+            "command": command,
+            "workdir": cwd,
+            "elevated": bool(elevated),
+            "shell": shell,
+            "duration_ms": int((time.monotonic() - started) * 1000),
+        })
+        return _ok(result)
+    except subprocess.TimeoutExpired:
+        return _err(RuntimeError(f"command timed out after {timeout_seconds}s"))
+    except Exception as error:
+        return _err(error)
+
+
+# --------------------------------------------------------------------------- #
+# 非阻塞长任务：启动 / 轮询 / 停止
+# --------------------------------------------------------------------------- #
+#
+# run_local_command 是同步的：它会把调用点卡到命令结束（最多 timeout 秒）。
+# 注入、启动游戏、编译这类任务动辄几十秒到几分钟，期间 Agent 无法观察进度，
+# 只能反复重试同一条命令——这正是 25000 次循环和 UI 卡顿的来源。
+#
+# 这三个工具把生命周期拆开：
+#   start  → 立即返回 job_id，命令在后台跑，输出写文件
+#   poll   → 取增量输出（按 offset），Agent 据此判断下一步
+#   stop   → 主动终止
+#
+# 输出落盘而不是落内存，所以长时间运行不会把 stdio 管道打满。
+
+_LOCAL_JOBS: dict[str, dict] = {}
+# 后台 job 的生命周期：超过这个数量或时长的就要回收，否则字典和临时文件会一直长。
+_MAX_LOCAL_JOBS = 24
+_JOB_TTL_SECONDS = 1800.0
+_JOB_LOG_LIMIT_BYTES = 8 * 1024 * 1024
+
+
+def _job_discard(job_id: str, *, delete_log: bool = True) -> None:
+    """丢掉一个 job：终止进程、关文件、删日志。"""
+    job = _LOCAL_JOBS.pop(job_id, None)
+    if job is None:
+        return
+    proc = job.get("proc")
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    handle = job.get("handle")
+    if handle is not None and not handle.closed:
+        try:
+            handle.close()
+        except OSError:
+            pass
+    if delete_log:
+        try:
+            os.unlink(job["log"])
+        except OSError:
+            pass
+
+
+def _prune_jobs() -> None:
+    """回收已结束的 job，并清理残留在临时目录里的旧日志。
+
+    调用点是 start / poll，所以不依赖用户手动清理。
+    """
+    now = time.monotonic()
+
+    # a) 已结束且超过 TTL 的
+    for job_id in [j for j, v in _LOCAL_JOBS.items()
+                   if v["proc"].poll() is not None and now - v["started"] > _JOB_TTL_SECONDS]:
+        _job_discard(job_id)
+
+    # b) 数量超限：淘汰最老的已结束 job
+    if len(_LOCAL_JOBS) > _MAX_LOCAL_JOBS:
+        finished = sorted(
+            ((v["started"], j) for j, v in _LOCAL_JOBS.items() if v["proc"].poll() is not None),
+        )
+        for _, job_id in finished[: len(_LOCAL_JOBS) - _MAX_LOCAL_JOBS]:
+            _job_discard(job_id)
+
+    # c) 进程崩溃后遗留的 bread-job-*.log（没有对应 job 记录的）
+    try:
+        cutoff = time.time() - _JOB_TTL_SECONDS * 2
+        temp_root = tempfile.gettempdir()
+        for name in os.listdir(temp_root):
+            if not name.startswith("bread-job-") or not name.endswith(".log"):
+                continue
+            job_id = name[len("bread-job-"):-len(".log")]
+            if job_id in _LOCAL_JOBS:
+                continue
+            path = os.path.join(temp_root, name)
+            try:
+                if os.path.getmtime(path) < cutoff:
+                    os.unlink(path)
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+
+def _job_log_path(job_id: str) -> str:
+    return os.path.join(tempfile.gettempdir(), f"bread-job-{job_id}.log")
+
+
+def _job_spawn(command: str, cwd: str, shell: str) -> subprocess.Popen:
+    if shell == "powershell":
+        argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
+    elif shell == "cmd":
+        argv = ["cmd", "/c", command]
+    else:
+        import shlex
+
+        argv = shlex.split(command, posix=False)
+    # 强制子进程无缓冲：否则 Python 的 print 会攒到退出才落盘，
+    # poll_local_command 就看不到"实时"输出。
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.setdefault("PYTHONUTF8", "1")
+    return subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=env,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True,
+                       "idempotentHint": False, "openWorldHint": True})
+def start_local_command(
+    command: str,
+    workdir: str = "",
+    shell: str = "powershell",
+) -> str:
+    """Start a long-running local command and return immediately.
+
+    Use this instead of run_local_command when the command may need more than a
+    few seconds (launching a game, running an injector, compiling): the call
+    returns a job_id at once, the process keeps running in the background, and
+    you read its progress with poll_local_command. Nothing blocks the UI.
+
+    Pair it with poll_local_command every so often and decide what to do from
+    the actual output instead of retrying the same command blindly.
+    """
+    if not isinstance(command, str) or not command.strip():
+        return _err(ValueError("command must be a non-empty string"))
+    if shell not in ("powershell", "cmd", "direct"):
+        return _err(ValueError("shell must be powershell, cmd or direct"))
+    cwd = (workdir or "").strip() or os.getcwd()
+    if not os.path.isdir(cwd):
+        return _err(ValueError(f"workdir does not exist: {cwd}"))
+
+    _prune_jobs()
+
+    job_id = uuid.uuid4().hex[:12]
+    log_path = _job_log_path(job_id)
+    try:
+        handle = open(log_path, "wb")
+        proc = _job_spawn(command, cwd, shell)
+        _LOCAL_JOBS[job_id] = {
+            "proc": proc,
+            "log": log_path,
+            "handle": handle,
+            "command": command,
+            "cwd": cwd,
+            "shell": shell,
+            "started": time.monotonic(),
+            "pumped": 0,
+        }
+    except OSError as error:
+        return _err(error)
+
+    # 后台泵：把子进程输出持续写入日志文件，Agent 只读文件增量。
+    import threading
+
+    def _pump(job: str, pipe, fh) -> None:
+        try:
+            while True:
+                chunk = pipe.read(65536)
+                if not chunk:
+                    break
+                state = _LOCAL_JOBS.get(job)
+                if state is None:
+                    break
+                if state["pumped"] >= _JOB_LOG_LIMIT_BYTES:
+                    # 超上限后不再写盘，只继续排空 pipe，避免子进程被管道堵死
+                    continue
+                fh.write(chunk)
+                fh.flush()
+                state["pumped"] += len(chunk)
+                if state["pumped"] >= _JOB_LOG_LIMIT_BYTES:
+                    fh.write(b"\n[bread: output truncated at 8 MiB]\n")
+                    fh.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+    thread = threading.Thread(target=_pump, args=(job_id, proc.stdout, handle), daemon=True)
+    thread.start()
+    _LOCAL_JOBS[job_id]["thread"] = thread
+
+    return _ok({
+        "job_id": job_id,
+        "pid": proc.pid,
+        "log": log_path,
+        "hint": "poll_local_command(job_id) 取增量输出；stop_local_command 终止",
+    })
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False,
+                       "idempotentHint": False, "openWorldHint": False})
+def poll_local_command(
+    job_id: str,
+    offset: int = 0,
+    max_bytes: int = 8192,
+) -> str:
+    """Read new output from a job started with start_local_command.
+
+    Pass the ``next_offset`` from the previous reply to get only what is new.
+    ``running`` tells you whether the process is still alive; ``exit_code`` is
+    set once it ends. Read the output and decide the next step from it.
+    """
+    _prune_jobs()
+    job = _LOCAL_JOBS.get(job_id)
+    if job is None:
+        return _err(ValueError(f"unknown job: {job_id}"))
+    limit = max(1024, min(int(max_bytes or 8192), 262144))
+    try:
+        size = os.path.getsize(job["log"])
+    except OSError:
+        size = 0
+    start = max(0, min(int(offset or 0), size))
+    chunk = b""
+    if size > start:
+        try:
+            with open(job["log"], "rb") as fh:
+                fh.seek(start)
+                chunk = fh.read(min(limit, size - start))
+        except OSError:
+            chunk = b""
+
+    proc = job["proc"]
+    running = proc.poll() is None
+    elapsed = time.monotonic() - job["started"]
+    return _ok({
+        "job_id": job_id,
+        "running": running,
+        "exit_code": None if running else proc.returncode,
+        "elapsed_seconds": round(elapsed, 1),
+        "output": chunk.decode("utf-8", errors="replace"),
+        "next_offset": start + len(chunk),
+        "total_bytes": size,
+        "truncated": start + len(chunk) < size,
+    })
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True,
+                       "idempotentHint": True, "openWorldHint": False})
+def stop_local_command(job_id: str, force: bool = False, keep_log: bool = False) -> str:
+    """Stop a background job and release everything it held.
+
+    By default the job's log file is deleted and the job entry is dropped, so a
+    long session cannot accumulate temp files or dict entries. Pass
+    ``keep_log=True`` when the output is still needed.
+    """
+    job = _LOCAL_JOBS.get(job_id)
+    if job is None:
+        return _err(ValueError(f"unknown job: {job_id}"))
+    proc = job["proc"]
+    running = proc.poll() is None
+    if running:
+        try:
+            if force:
+                proc.kill()
+            else:
+                proc.terminate()
+            try:
+                proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        except OSError as error:
+            return _err(error)
+
+    snapshot = {
+        "job_id": job_id,
+        "running": proc.poll() is None,
+        "exit_code": proc.returncode,
+        "elapsed_seconds": round(time.monotonic() - job["started"], 1),
+        "log_bytes": job.get("pumped", 0),
+        "log_deleted": not keep_log,
+    }
+    if not keep_log:
+        _job_discard(job_id, delete_log=True)
+    return _ok(snapshot)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True,
+                       "idempotentHint": True, "openWorldHint": False})
+def cleanup_local_commands(job_id: str = "") -> str:
+    """Release finished jobs and their temp logs.
+
+    Call with an empty job_id to prune every finished job; pass one to release a
+    specific job. Still-running jobs are left alone.
+    """
+    if job_id:
+        job = _LOCAL_JOBS.get(job_id)
+        if job is None:
+            return _err(ValueError(f"unknown job: {job_id}"))
+        if job["proc"].poll() is None:
+            return _err(RuntimeError("job is still running; stop_local_command first"))
+        _job_discard(job_id, delete_log=True)
+        return _ok({"released": [job_id]})
+
+    released = []
+    for jid, job in list(_LOCAL_JOBS.items()):
+        if job["proc"].poll() is None:
+            continue
+        _job_discard(jid, delete_log=True)
+        released.append(jid)
+    _prune_jobs()
+    return _ok({
+        "released": released,
+        "remaining": len(_LOCAL_JOBS),
+        "temp_dir": tempfile.gettempdir(),
+    })
+
+
+def _run_elevated_command(command: str, cwd: str, timeout_seconds: int, shell: str) -> dict:
+    """Run a command through ShellExecuteExW 'runas' and capture its output via a log file."""
+
+    import subprocess as _sp
+
+    log_path = os.path.join(tempfile.gettempdir(),
+                            f"bread-elevated-{uuid.uuid4().hex}.log")
+    if shell == "powershell":
+        inner = f"Set-Location -LiteralPath '{cwd}'; & {{ {command} }} *> '{log_path}'"
+        argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", inner]
+    elif shell == "cmd":
+        inner = f"cd /d \"{cwd}\" && ( {command} ) > \"{log_path}\" 2>&1"
+        argv = ["cmd", "/c", inner]
+    else:
+        inner = command
+        argv = _sp.list2cmdline([inner])
+
+    command_line = _sp.list2cmdline(argv)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+    class SHELLEXECUTEINFOW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("fMask", ctypes.c_ulong),
+            ("hwnd", wintypes.HWND),
+            ("lpVerb", wintypes.LPCWSTR),
+            ("lpFile", wintypes.LPCWSTR),
+            ("lpParameters", wintypes.LPCWSTR),
+            ("lpDirectory", wintypes.LPCWSTR),
+            ("nShow", ctypes.c_int),
+            ("hInstApp", wintypes.HINSTANCE),
+            ("lpIDList", ctypes.c_void_p),
+            ("lpClass", wintypes.LPCWSTR),
+            ("hkeyClass", wintypes.HKEY),
+            ("dwHotKey", wintypes.DWORD),
+            ("hIconOrMonitor", wintypes.HANDLE),
+            ("hProcess", wintypes.HANDLE),
+        ]
+
+    SEE_MASK_NOCLOSEPROCESS = 0x00000040
+    SEE_MASK_NOASYNC = 0x00000100
+    info = SHELLEXECUTEINFOW()
+    info.cbSize = ctypes.sizeof(SHELLEXECUTEINFOW)
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC
+    info.lpVerb = "runas"
+    info.lpFile = argv[0]
+    info.lpParameters = command_line[len(argv[0]):].strip()
+    info.lpDirectory = cwd
+    info.nShow = 0
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        raise OSError(ctypes.get_last_error(), "ShellExecuteExW(runas) failed")
+    hprocess = info.hProcess
+    try:
+        wait_ms = int(timeout_seconds * 1000)
+        wait = kernel32.WaitForSingleObject(wintypes.HANDLE(hprocess), wait_ms)
+        exit_code = 259
+        code = wintypes.DWORD()
+        if kernel32.GetExitCodeProcess(wintypes.HANDLE(hprocess), ctypes.byref(code)):
+            exit_code = int(code.value)
+        if wait == 0x00000102:  # WAIT_TIMEOUT
+            kernel32.TerminateProcess(wintypes.HANDLE(hprocess), 1)
+            raise RuntimeError(f"elevated command timed out after {timeout_seconds}s")
+        output = ""
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
+                output = handle.read()[-200000:]
+        except OSError:
+            output = ""
+        return {"exit_code": exit_code, "stdout": output, "stderr": ""}
+    finally:
+        kernel32.CloseHandle(wintypes.HANDLE(hprocess))
+        try:
+            os.remove(log_path)
+        except OSError:
+            pass
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def save_injection_profile(
+    exe_path: str,
+    outcome: str = "succeeded",
+    action: str = "launch_and_inject_target",
+    inject_method: str = "auto",
+    hook_mode: str = "",
+    working_dir: str = "",
+    cmd_line: str = "",
+    launcher_path: str = "",
+    launcher_args: str = "",
+    launcher_uri: str = "",
+    capture_options: dict | None = None,
+    env: list[dict] | None = None,
+    detected_apis: list[str] | None = None,
+    requires_admin: bool | None = None,
+    error_detail: str = "",
+    notes: str = "",
+) -> str:
+    """Persist a verified working (or failed) injection configuration for a game.
+
+    Call this with outcome='succeeded' once a target connects and reports a
+    presenting graphics API (F12 capture ready), or outcome='failed' to record
+    which strategy failed and why so future attempts prioritize proven configs.
+    """
+    if not isinstance(exe_path, str) or not exe_path.strip():
+        return _err(ValueError("exe_path must be a non-empty file path"))
+    from .live_capture_profiles import save_profile
+    try:
+        saved = save_profile(
+            exe_path=exe_path.strip(),
+            outcome=outcome,
+            action=action,
+            inject_method=inject_method,
+            hook_mode=hook_mode,
+            working_dir=working_dir,
+            cmd_line=cmd_line,
+            launcher_path=launcher_path,
+            launcher_args=launcher_args,
+            launcher_uri=launcher_uri,
+            capture_options=capture_options,
+            env=env,
+            detected_apis=detected_apis,
+            requires_admin=requires_admin,
+            error_detail=error_detail,
+            notes=notes,
+        )
+        return _ok(saved)
+    except ValueError as exc:
+        return _err(exc)
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def list_running_processes(filter: str = "") -> str:
+    """List currently running local processes (PID, executable name, window title).
+
+    Optionally filter case-insensitively by process name or window title substring.
+    """
+    if not isinstance(filter, str):
+        return _err(ValueError("filter must be a string"))
+    return _call("list_running_processes", {"filter": filter.strip()})
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def get_injection_diagnostics(max_lines: int = 80) -> str:
+    """Read BreadUltra injection/capture diagnostics and recent log tail.
+
+    Returns admin elevation state, helper binary availability, Vulkan layer
+    registration status, active global hook / process watcher state, connected
+    targets, and the tail of the core diagnostic log file.
+    """
+    if type(max_lines) is not int or not 10 <= max_lines <= 300:
+        return _err(ValueError("max_lines must be an integer from 10 to 300"))
+    return _call("get_injection_diagnostics", {"max_lines": max_lines})
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": False, "openWorldHint": False})
+def launch_and_inject_target(
+    exe_path: str,
+    working_dir: str = "",
+    cmd_line: str = "",
+    inject_method: str = "auto",
+    capture_options: dict | None = None,
+    env: list[dict] | None = None,
+    custom_dll: str = "",
+    queue_frame: int = -1,
+    num_frames: int = 0,
+) -> str:
+    """Launch an executable suspended, inject BreadCapture.dll, and open LiveCapture.
+
+    inject_method selects the low-level Win32 injection primitive:
+    - "auto" / "create_remote_thread": standard CreateRemoteThread + LoadLibraryW
+    - "queue_user_apc": early suspended-thread QueueUserAPC + shared-memory handoff
+    - "nt_create_thread_ex": NtCreateThreadEx + shared-memory handoff
+    - "thread_hijack": suspend an existing thread and redirect its instruction pointer to a
+      LoadLibraryW stub (no new thread, bypasses CreateRemoteThread callbacks)
+    - "random_module": copy the capture module to a one-off file name and load it through
+      thread_hijack, so module-name matching never sees BreadCapture.dll
+
+    capture_options keys (all optional booleans/ints): hook_into_children,
+    allow_fullscreen, allow_vsync, api_validation, ref_all_resources,
+    capture_all_cmd_lists, verify_buffer_access, capture_callstacks,
+    delay_for_debugger, soft_memory_limit.
+    """
+    if not isinstance(exe_path, str) or not exe_path.strip():
+        return _err(ValueError("exe_path must be a non-empty file path"))
+    method = str(inject_method or "auto").strip().lower()
+    if method not in _VALID_INJECT_METHODS:
+        return _err(ValueError(f"inject_method must be one of: {', '.join(sorted(_VALID_INJECT_METHODS))}"))
+    payload = {
+        "exe_path": exe_path.strip(),
+        "working_dir": str(working_dir or "").strip(),
+        "cmd_line": str(cmd_line or ""),
+        "inject_method": method,
+        "capture_options": dict(capture_options) if isinstance(capture_options, dict) else {},
+        "env": list(env) if isinstance(env, list) else [],
+        "custom_dll": str(custom_dll or "").strip(),
+        "queue_frame": int(queue_frame),
+        "num_frames": int(num_frames),
+    }
+    raw = _call("launch_and_inject_target", payload)
+    return _attach_injection_trace(raw)
+
+
+def _attach_injection_trace(raw: str) -> str:
+    """Attach the target's injection stage to a launch/inject result, when a PID is known."""
+
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return raw
+        pid = int(parsed.get("pid") or 0)
+        target = parsed.get("target")
+        if pid <= 0 and isinstance(target, dict):
+            pid = int(target.get("pid") or 0)
+        if pid <= 0 and parsed.get("target_id"):
+            # launch_and_inject_target may return before the GUI has published the PID. Resolve it
+            # from the live target list by the stable target_id so the caller still gets the stage.
+            try:
+                live = json.loads(_call("get_live_capture_status"))
+                for candidate in live.get("targets", []):
+                    if (isinstance(candidate, dict)
+                            and candidate.get("target_id") == parsed.get("target_id")
+                            and int(candidate.get("pid") or 0) > 0):
+                        pid = int(candidate["pid"])
+                        parsed["target"] = candidate
+                        break
+            except Exception:
+                pass
+        if pid <= 0:
+            return raw
+        trace = injection_trace.read_injection_status(pid)
+        parsed["injection_trace"] = trace
+        if not trace.get("available") and not parsed.get("error"):
+            parsed["injection_trace_hint"] = (
+                "No progress channel yet. Call get_injection_trace(pid) after a short delay or "
+                "read inspect_target_windows for a blocking dialog.")
+        return _ok(parsed)
+    except Exception:
+        return raw
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": False, "openWorldHint": False})
+def inject_into_process(
+    pid: int,
+    name: str = "target",
+    inject_method: str = "auto",
+    capture_options: dict | None = None,
+    env: list[dict] | None = None,
+    custom_dll: str = "",
+) -> str:
+    """Inject BreadCapture.dll into an already-running local process by PID.
+
+    Supports inject_method: "auto", "create_remote_thread",
+    "nt_create_thread_ex", "queue_user_apc" or "thread_hijack". Note that if the target has
+    already created its graphics device (DX11/DX12/Vulkan/OpenGL), late
+    injection may not capture frames; terminate and relaunch early instead.
+    """
+    if type(pid) is not int or pid <= 0:
+        return _err(ValueError("pid must be a positive integer"))
+    method = str(inject_method or "auto").strip().lower()
+    if method not in _VALID_INJECT_METHODS:
+        return _err(ValueError(f"inject_method must be one of: {', '.join(sorted(_VALID_INJECT_METHODS))}"))
+    payload = {
+        "pid": pid,
+        "name": str(name or "target").strip(),
+        "inject_method": method,
+        "capture_options": dict(capture_options) if isinstance(capture_options, dict) else {},
+        "env": list(env) if isinstance(env, list) else [],
+        "custom_dll": str(custom_dll or "").strip(),
+    }
+    raw = _call("inject_into_process", payload)
+    return _attach_injection_trace(raw)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": False, "openWorldHint": False})
+def start_global_hook(
+    match_pattern: str,
+    hook_mode: str = "auto",
+    capture_options: dict | None = None,
+    custom_dll: str = "",
+) -> str:
+    """Arm a system-wide global hook for processes matching match_pattern (>= 4 chars).
+
+    hook_mode selects the global hook mechanism:
+    - "auto": tries AppInit_DLLs first, falls back to SetWindowsHookEx window_hook
+    - "appinit": AppInit_DLLs registry shim (requires Administrator & 8.3 short paths)
+    - "window_hook": SetWindowsHookExW(WH_CBT) shim (works without Admin or AppInit)
+
+    BreadUltra automatically monitors for matching targets and opens LiveCapture
+    once the user or launcher starts the game. Call stop_global_hook when done.
+    """
+    if not isinstance(match_pattern, str) or len(match_pattern.strip()) < 4:
+        return _err(ValueError("match_pattern must be at least 4 characters (e.g. Game.exe)"))
+    mode = str(hook_mode or "auto").strip().lower()
+    if mode not in _VALID_GLOBAL_HOOK_MODES:
+        return _err(ValueError(f"hook_mode must be one of: {', '.join(sorted(_VALID_GLOBAL_HOOK_MODES))}"))
+    payload = {
+        "match_pattern": match_pattern.strip(),
+        "hook_mode": mode,
+        "capture_options": dict(capture_options) if isinstance(capture_options, dict) else {},
+        "custom_dll": str(custom_dll or "").strip(),
+    }
+    return _call("start_global_hook", payload)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def stop_global_hook() -> str:
+    """Disable any active global hook and restore registry settings if modified."""
+    return _call("stop_global_hook")
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": False, "openWorldHint": False})
+def start_process_watcher(
+    match_pattern: str,
+    match_patterns: list[str] | None = None,
+    inject_method: str = "auto",
+    capture_options: dict | None = None,
+    env: list[dict] | None = None,
+    custom_dll: str = "",
+    launcher_path: str = "",
+    launcher_args: str = "",
+    launcher_uri: str = "",
+    include_existing: bool = False,
+) -> str:
+    """Watch for newly started processes matching target executable name(s) and auto-inject.
+
+    Ideal for launcher-started games (Steam, Epic, WeGame, HoYoPlay, Unreal stubs):
+    optionally launches launcher_path or opens launcher_uri (e.g. steam://rungameid/123)
+    while monitoring for the real game process, injecting immediately when it appears,
+    and attaching LiveCapture automatically. If no launcher can be started automatically,
+    leave launcher_path/launcher_uri empty and ask the user to start the game manually.
+    """
+    if not isinstance(match_pattern, str) or len(match_pattern.strip()) < 3:
+        return _err(ValueError("match_pattern must be at least 3 characters"))
+    method = str(inject_method or "auto").strip().lower()
+    if method not in _VALID_INJECT_METHODS:
+        return _err(ValueError(f"inject_method must be one of: {', '.join(sorted(_VALID_INJECT_METHODS))}"))
+    payload = {
+        "match_pattern": match_pattern.strip(),
+        "match_patterns": [str(p).strip() for p in (match_patterns or []) if str(p).strip()],
+        "inject_method": method,
+        "capture_options": dict(capture_options) if isinstance(capture_options, dict) else {},
+        "env": list(env) if isinstance(env, list) else [],
+        "custom_dll": str(custom_dll or "").strip(),
+        "launcher_path": str(launcher_path or "").strip(),
+        "launcher_args": str(launcher_args or "").strip(),
+        "launcher_uri": str(launcher_uri or "").strip(),
+        "include_existing": bool(include_existing),
+    }
+    return _call("start_process_watcher", payload)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def stop_process_watcher() -> str:
+    """Stop the background process auto-injection watcher."""
+    return _call("stop_process_watcher")
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                       "idempotentHint": True, "openWorldHint": False})
+def discover_and_attach_targets() -> str:
+    """Scan local TargetControl ports and child processes, opening LiveCapture tabs for new targets."""
+    return _call("discover_and_attach_targets")
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True,
+                       "idempotentHint": False, "openWorldHint": False})
+def terminate_target_process(pid: int = 0, target_id: str = "", force: bool = False) -> str:
+    """Close or terminate a target game/application process by PID or LiveCapture target_id.
+
+    Refuses system processes and BreadUltra itself. Useful when restarting a game
+    to retry injection with an earlier or different strategy.
+    """
+    if (type(pid) is not int or pid <= 0) and (not isinstance(target_id, str) or not target_id.strip()):
+        return _err(ValueError("Provide a positive pid or a valid target_id"))
+    return _call("terminate_target_process", {
+        "pid": int(pid) if isinstance(pid, int) else 0,
+        "target_id": str(target_id or "").strip(),
+        "force": bool(force),
+    })
+
+
 @mcp.tool()
 def get_current_renderdoc_context() -> str:
     """Read the capture-bound context currently visible in RenderDoc.
@@ -3862,6 +5248,110 @@ def get_draw_calls(include_children: bool = True, marker_filter: str = "", only_
 def get_frame_summary() -> str:
     """Get a summary of the current capture frame (total draws, dispatches, markers)."""
     return _call("get_frame_summary")
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def inspect_capture_content(sample_names: int = 12) -> str:
+    """Report what the loaded capture actually contains, for judging its usefulness.
+
+    A capture can be structurally valid — correct magic, right API, a thumbnail of the game — and
+    still hold almost nothing, because the module hooked a point that never reached the renderer.
+    Size on disk does not settle that: a capture of a static menu and a capture of a broken hook
+    can weigh the same.
+
+    This returns the facts that do settle it: draw/dispatch totals, the resource inventory broken
+    out by kind, whether events and passes carry names, and a sample of both. No verdict is
+    included — decide from the numbers whether this frame reflects real rendering for this title,
+    and say which cause the evidence points to when it does not.
+
+    Args:
+        sample_names: How many event and resource names to include as evidence.
+    """
+
+    def _parse(raw: str) -> Any:
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError):
+            return raw
+
+    report: dict[str, Any] = {}
+
+    summary_raw = _call("get_frame_summary")
+    report["frameSummary"] = _parse(summary_raw)
+
+    resources_raw = _call("get_resources")
+    resources = _parse(resources_raw)
+    inventory: dict[str, int] = {}
+    names: list[str] = []
+    if isinstance(resources, list):
+        for entry in resources:
+            if not isinstance(entry, dict):
+                continue
+            kind = str(entry.get("type") or entry.get("kind") or entry.get("resourceType") or "?")
+            inventory[kind] = inventory.get(kind, 0) + 1
+            if len(names) < max(0, int(sample_names)):
+                label = entry.get("name") or entry.get("id")
+                if label is not None:
+                    names.append(f"{kind}:{label}")
+        report["resourceTotal"] = len(resources)
+    elif isinstance(resources, dict) and isinstance(resources.get("resources"), list):
+        for entry in resources["resources"]:
+            if not isinstance(entry, dict):
+                continue
+            kind = str(entry.get("type") or entry.get("kind") or "?")
+            inventory[kind] = inventory.get(kind, 0) + 1
+            if len(names) < max(0, int(sample_names)):
+                label = entry.get("name") or entry.get("id")
+                if label is not None:
+                    names.append(f"{kind}:{label}")
+        report["resourceTotal"] = len(resources["resources"])
+    else:
+        report["resourcesRaw"] = resources
+
+    if inventory:
+        report["resourceInventory"] = dict(sorted(inventory.items(), key=lambda kv: -kv[1]))
+    if names:
+        report["resourceSample"] = names
+
+    draws_raw = _call("get_draw_calls", {"event_id_min": 0, "event_id_max": 0, "limit": 40})
+    draws = _parse(draws_raw)
+    events: list[Any] = []
+    if isinstance(draws, list):
+        events = draws
+    elif isinstance(draws, dict):
+        for key in ("draws", "calls", "events", "actions"):
+            if isinstance(draws.get(key), list):
+                events = draws[key]
+                break
+    if events:
+        report["eventSampleCount"] = len(events)
+        named = 0
+        sample: list[str] = []
+        for entry in events:
+            if not isinstance(entry, dict):
+                continue
+            label = str(entry.get("name") or entry.get("marker") or "").strip()
+            if label:
+                named += 1
+                if len(sample) < max(0, int(sample_names)):
+                    sample.append(label)
+        report["eventsWithNames"] = named
+        report["eventsInspected"] = len(events)
+        if sample:
+            report["eventNameSample"] = sample
+
+    status_raw = _call("get_capture_status")
+    report["captureStatus"] = _parse(status_raw)
+
+    report["howToRead"] = [
+        "draws/dispatches near zero while resources exist: the hook may have attached to a process "
+        "that loaded the API but never rendered",
+        "resources empty but a frame summary exists: the capture ended before the scene was built",
+        "events present with no names: normal for some titles, suspicious if another capture of the "
+        "same title has names",
+        "compare against a known-good capture of any other title before calling this one broken",
+    ]
+    return json.dumps(report, ensure_ascii=False)
+
 
 @mcp.tool()
 def get_draw_call_details(event_id: int) -> str:
@@ -33677,7 +35167,13 @@ def capture_mesh_uv_evidence(event_id: int, stage: str='vs-in', channel: str='',
 @mcp.tool()
 def publish_visual_reply(title: str, cards: list[VisualReplyCard],
                          effect_exclusions: list[EffectDrawExclusion] | None = None) -> str:
-    """Attach a compact interactive visual explanation to this chat answer.
+    """Attach 1..6 interactive visual cards to this chat answer. For captured effect
+    calculations, publish comparisons, a connected diagram and actual Shader
+    implementation together. Use type='code' or diagram nodes[].codeBlocks with
+    workspacePath, expectedSourceSha256 and exact startLine/endLine from the
+    finalized Shader in the current capture. Example code and node calculation
+    text are explanatory only. For repairs, republish the entire bundle and
+    review presentation.shaderImplementationCodeCount and shaderCodeGaps.
 
     Publish one final bundle of 1..6 focused cards for this answer. A new
     publication replaces its previous viewer, so revisions must include the
@@ -33808,6 +35304,7 @@ def publish_visual_reply(title: str, cards: list[VisualReplyCard],
         from .visual_replies import neighbouring_composite_draws, publish
         context=json.loads(get_current_renderdoc_context())
         store = current_task_report_store()
+        requires_capture_source = store.enabled and store.task_review_state().get("effectExplanationRequired") is True
 
         def effect_neighbours(event_id):
             rows = ipc.call('get_draw_calls', dict(include_children=True, only_actions=True,
@@ -33865,9 +35362,24 @@ def publish_visual_reply(title: str, cards: list[VisualReplyCard],
                                     [block for node in card.nodes for block in node.codeBlocks]
                                     if card.type == 'diagram' else [])}
         organized = {}
+        roots = []
+        for workspace in sorted(workspaces):
+            root, status = _workspace_file_context(str(workspace))
+            if requires_capture_source:
+                # Revalidate the managed workspace against this replay before locking its source.
+                # The catalog check may call the Bridge and does not modify Shader source.
+                try:
+                    bound_context = _workspace_active_capture_context(str(root), status=status)
+                    if _active_capture_transport_identity(bound_context) != _active_capture_transport_identity(context):
+                        raise ValueError("Shader belongs to a different capture session")
+                except (ValueError, RuntimeError, OSError) as error:
+                    raise ValueError(
+                        f"Cannot bind Shader implementation to the current effect capture: {error}. "
+                        "Inspect the producing EID and prepare or reuse its bound Shader workspace."
+                    ) from error
+            roots.append(root)
         with ExitStack() as transactions:
-            for workspace in sorted(workspaces):
-                root, _ = _workspace_file_context(str(workspace))
+            for root in roots:
                 transactions.enter_context(WorkspaceSourceTransactionLease(root))
                 transactions.enter_context(source_observation_transaction(root))
                 try:
@@ -33902,6 +35414,24 @@ def publish_visual_reply(title: str, cards: list[VisualReplyCard],
 # ==================== ENTRYPOINT ====================
 
 def main():
+    # Lightweight detached helper mode used by inspect_target_windows to read
+    # another process's console screen buffer without disturbing MCP stdio pipes.
+    if len(sys.argv) >= 3 and sys.argv[1] == "--read-console":
+        try:
+            target_pid = int(sys.argv[2])
+        except ValueError:
+            print(json.dumps({"attached": False, "pid": 0, "lines": [], "error": "Invalid PID"}))
+            return
+        max_lines = 50
+        if len(sys.argv) >= 5 and sys.argv[3] == "--max-lines":
+            try:
+                max_lines = max(5, min(int(sys.argv[4]), 200))
+            except ValueError:
+                pass
+        result = live_capture_env.dump_target_console_text(target_pid, max_lines=max_lines)
+        print(json.dumps(result, ensure_ascii=False))
+        return
+
     emit_console_event(
         "host",
         "info",

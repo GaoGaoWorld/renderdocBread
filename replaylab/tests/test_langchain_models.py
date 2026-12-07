@@ -32,11 +32,9 @@ def test_every_api_constructor_has_bounded_request_defaults(preset, url, options
         langchain_models.build_chat_model(profile, environ={profile.key_env: "synthetic-key"})
     kwargs = getattr(load.return_value, constructor).call_args.kwargs
     assert kwargs["max_retries"] == 2
+    assert kwargs["timeout"] == 120.0
     if constructor in {"ChatOpenAI", "AzureChatOpenAI"}:
-        assert kwargs["timeout"] == httpx.Timeout(120, read=600)
         assert kwargs["stream_chunk_timeout"] == 600
-    else:
-        assert kwargs["timeout"] == 120.0
     assert profile.options == options
 
 
@@ -63,7 +61,7 @@ def test_azure_v1_constructs_real_sdk_without_legacy_version_or_deployment_prefi
         assert model.max_tokens == 2048
         assert model.root_client.max_retries == 0
         assert model._bread_max_retries == 2
-        assert model.root_client.timeout == httpx.Timeout(120, read=600)
+        assert model.root_client.timeout == 120.0
         assert model.stream_chunk_timeout == 600
     finally:
         model.root_client.close()
@@ -313,16 +311,15 @@ async def test_transient_request_recovers_without_replaying_an_agent(monkeypatch
 
 @pytest.mark.asyncio
 async def test_timeout_has_bounded_requests_and_preserves_original_failure(monkeypatch):
-    count = 0
+    request_timeouts = []
     async def handler(request):
-        nonlocal count
-        count += 1
+        request_timeouts.append(request.extensions["timeout"])
         raise httpx.ReadTimeout("synthetic stalled request", request=request)
     model = _transport_model(monkeypatch, handler)
     try:
         with pytest.raises(Exception) as raised:
             await model.ainvoke("fixture request")
-        assert count == 3
+        assert request_timeouts == [httpx.Timeout(120.0).as_dict()] * 3
         assert "Timeout" in type(raised.value).__name__
     finally:
         model.root_client.close()

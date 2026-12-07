@@ -41,7 +41,7 @@ RDOC_CONFIG(bool, NV_BlockNVAPI, false,
 RDOC_CONFIG(
     bool, NV_AllowVendorExtension, true,
     "Enable the NVAPI vendor extension inside the target process. With this disabled, "
-    "every NVAPI call that RenderDoc does not explicitly know about returns NULL, which "
+    "every NVAPI call that BreadUltra does not explicitly know about returns NULL, which "
     "makes engines that read the NV driver version or enumerate GPUs through NVAPI "
     "conclude the hardware is unsupported and refuse to start. This is the same effect as the "
     "host-side AllowUnsupportedVendorExtensions capture option, applied by default.");
@@ -221,7 +221,7 @@ private:
     }
     else
     {
-      RDCERR("Didn't pass RenderDoc-wrapped device to nvapi function");
+      RDCERR("Didn't pass BreadUltra-wrapped device to nvapi function");
       return NVAPI_INVALID_POINTER;
     }
   }
@@ -252,13 +252,13 @@ private:
       }
       else
       {
-        RDCERR("Couldn't retrieve ID3D12Device from RenderDoc-wrapped device");
+        RDCERR("Couldn't retrieve ID3D12Device from BreadUltra-wrapped device");
         return NVAPI_INVALID_POINTER;
       }
     }
     else
     {
-      RDCERR("Didn't pass RenderDoc-wrapped device to nvapi function");
+      RDCERR("Didn't pass BreadUltra-wrapped device to nvapi function");
       return NVAPI_INVALID_POINTER;
     }
   }
@@ -280,7 +280,7 @@ private:
     }
     else
     {
-      RDCERR("Didn't pass RenderDoc-wrapped device to nvapi function");
+      RDCERR("Didn't pass BreadUltra-wrapped device to nvapi function");
       return NVAPI_INVALID_POINTER;
     }
   }
@@ -303,7 +303,7 @@ private:
     }
     else
     {
-      RDCERR("Didn't pass RenderDoc-wrapped device to nvapi function");
+      RDCERR("Didn't pass BreadUltra-wrapped device to nvapi function");
       return NVAPI_INVALID_POINTER;
     }
   }
@@ -327,7 +327,7 @@ private:
     }
     else
     {
-      RDCERR("Didn't pass RenderDoc-wrapped device to nvapi function");
+      RDCERR("Didn't pass BreadUltra-wrapped device to nvapi function");
       return NVAPI_INVALID_POINTER;
     }
   }
@@ -350,7 +350,7 @@ private:
     }
     else
     {
-      RDCERR("Didn't pass RenderDoc-wrapped device to nvapi function");
+      RDCERR("Didn't pass BreadUltra-wrapped device to nvapi function");
       return NVAPI_INVALID_POINTER;
     }
   }
@@ -428,13 +428,13 @@ private:
       }
       else
       {
-        RDCERR("Couldn't retrieve ID3D12Device from RenderDoc-wrapped device");
+        RDCERR("Couldn't retrieve ID3D12Device from BreadUltra-wrapped device");
         return NVAPI_INVALID_POINTER;
       }
     }
     else
     {
-      RDCERR("Didn't pass RenderDoc-wrapped device to nvapi function");
+      RDCERR("Didn't pass BreadUltra-wrapped device to nvapi function");
       return NVAPI_INVALID_POINTER;
     }
   }
@@ -512,13 +512,13 @@ private:
       }
       else
       {
-        RDCERR("Couldn't retrieve ID3D12Device from RenderDoc-wrapped device");
+        RDCERR("Couldn't retrieve ID3D12Device from BreadUltra-wrapped device");
         return NVAPI_INVALID_POINTER;
       }
     }
     else
     {
-      RDCERR("Didn't pass RenderDoc-wrapped device to nvapi function");
+      RDCERR("Didn't pass BreadUltra-wrapped device to nvapi function");
       return NVAPI_INVALID_POINTER;
     }
   }

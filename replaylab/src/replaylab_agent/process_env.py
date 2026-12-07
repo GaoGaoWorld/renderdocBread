@@ -104,6 +104,7 @@ RESERVED_CREDENTIAL_ENV = (
     | REPLAYLAB_CONTROL_ENV
     | frozenset(
         {
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
             "CLAUDE_CONFIG_DIR",
             "ALL_PROXY",
             "CODEBUDDY_CONFIG_DIR",
@@ -118,6 +119,7 @@ RESERVED_CREDENTIAL_ENV = (
             "HTTPS_PROXY",
             "GEMINI_CLI_HOME",
             "GEMINI_CLI_TRUST_WORKSPACE",
+            "GH_CONFIG_DIR",
             "KIMI_CODE_HOME",
             "KIMI_DISABLE_TELEMETRY",
             "LD_LIBRARY_PATH",
@@ -129,6 +131,7 @@ RESERVED_CREDENTIAL_ENV = (
             "PYTHONSTARTUP",
             "QT_PLUGIN_PATH",
             "QT_QPA_PLATFORM_PLUGIN_PATH",
+            "QWEN_HOME",
             "QWEN_CODE_FORCE_ENCRYPTED_FILE_STORAGE",
             "REQUESTS_CA_BUNDLE",
             "VIRTUAL_ENV",
@@ -239,6 +242,7 @@ def external_agent_environment(
         # cannot discover or start the user's editor MCP servers.
         result["HOME"] = str(home)
         result["USERPROFILE"] = str(home)
+        result["XDG_CONFIG_HOME"] = str(home / ".config")
         if home.drive:
             result["HOMEDRIVE"] = home.drive
             result["HOMEPATH"] = str(home)[len(home.drive) :] or "\\"
@@ -248,10 +252,11 @@ def external_agent_environment(
         # excluding the user's ambient settings, hooks, rules, agents and plugins.
         result["CODEBUDDY_CONFIG_DIR"] = str(codebuddy_profile_home(profile, environ=source))
     elif profile.preset == "copilot-acp":
-        # Copilot documents COPILOT_HOME as the root for login, settings,
-        # permissions and session state.  A ReplayLab connection therefore
-        # never imports the user's ordinary ~/.copilot approvals or MCP state.
-        result["COPILOT_HOME"] = str(managed_vendor_profile_home(profile, environ=source))
+        # Copilot selects its OAuth accounts from COPILOT_HOME/config.json.
+        # Scope its documented GitHub CLI fallback as well.
+        home = managed_vendor_profile_home(profile, environ=source)
+        result["COPILOT_HOME"] = str(home)
+        result["GH_CONFIG_DIR"] = str(home / "github-cli")
     elif profile.preset == "gemini-acp":
         # GEMINI_CLI_HOME relocates Gemini CLI's durable account/configuration
         # state. Redirect the OS-home conventions as well so generic
@@ -261,23 +266,26 @@ def external_agent_environment(
         result["GEMINI_CLI_TRUST_WORKSPACE"] = "true"
         _redirect_process_home(result, home)
     elif profile.preset == "antigravity-acp":
-        # Google sign-in and ACP both use this isolated Antigravity CLI home.
+        # HOME alone still lets agy reuse the desktop account in the OS keyring.
+        # Select the CLI's file-backed store for both login and later ACP sessions.
         _redirect_process_home(result, managed_vendor_profile_home(profile, environ=source))
+        result["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
         _add_vendor_proxies(result, environ)
     elif profile.preset == "deepseek-harness-acp":
         home = managed_vendor_profile_home(profile, environ=source)
         _redirect_process_home(result, home)
         result["DSH_HOME"] = str(home)
         result["DSH_TELEMETRY_DISABLED"] = "1"
-        if api_key := source.get("DEEPSEEK_API_KEY"):
+        # Preserve the legacy environment-only setup until this connection acquires
+        # its own credentials. An explicitly configured agent_env still takes precedence.
+        if (api_key := source.get("DEEPSEEK_API_KEY")) and not deepseek_harness_credential_state(result):
             result["DEEPSEEK_API_KEY"] = api_key
         _add_vendor_proxies(result, environ)
     elif profile.preset == "qwen-acp":
-        # Qwen Code stores state below ~/.qwen and currently publishes no
-        # separate data-root override. The managed OS home isolates account,
-        # MCP, Skills, instruction and trust files together.
+        # Use the documented root and preserve the existing ~/.qwen layout.
         home = managed_vendor_profile_home(profile, environ=source)
         _redirect_process_home(result, home)
+        result["QWEN_HOME"] = str(home / ".qwen")
         result["QWEN_CODE_FORCE_ENCRYPTED_FILE_STORAGE"] = "true"
     elif profile.preset == "kimi-acp":
         # KIMI_CODE_HOME relocates login credentials, configuration, plugins,
@@ -340,6 +348,78 @@ def _redirect_process_home(environment: dict[str, str], home: Path) -> None:
         environment["HOMEPATH"] = str(home)[len(home.drive) :] or "\\"
 
 
+def antigravity_profile_has_login(environment: Mapping[str, str]) -> bool:
+    """Recognize explicitly selected credentials or agy's profile-local login file."""
+
+    if environment.get("GEMINI_API_KEY", "").strip():
+        return True
+    if (environment.get("AGY_ADC_AUTH", "").lower() == "true"
+            and environment.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()):
+        return True
+    home = Path(environment.get("USERPROFILE", ""))
+    if not home.is_absolute():
+        return False
+    root = home / ".gemini" / "antigravity-cli"
+    for name in ("antigravity-oauth-token", "jetski-standalone-oauth-token"):
+        try:
+            metadata = (root / name).lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(metadata.st_mode) and metadata.st_size > 0:
+            return True
+    return False
+
+
+def require_managed_acp_login(
+    preset: str, environment: Mapping[str, str] | None
+) -> None:
+    if (preset == "antigravity-acp" and environment
+            and environment.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "1"
+            and not antigravity_profile_has_login(environment)):
+        raise AuthenticationError(
+            "Sign in to this connection with an updated Antigravity CLI to save its own account."
+        )
+
+
+def _parse_windows_proxy_server(value: str) -> dict[str, str]:
+    """Parse the WinINET ProxyServer registry value into proxy environment keys."""
+
+    text = str(value or "").strip()
+    if not text:
+        return {}
+    if "=" not in text:
+        url = text if "://" in text else "http://" + text
+        return {"HTTP_PROXY": url, "HTTPS_PROXY": url}
+    result: dict[str, str] = {}
+    for part in text.split(";"):
+        if "=" not in part:
+            continue
+        scheme, target = part.split("=", 1)
+        scheme = scheme.strip().lower()
+        target = target.strip()
+        if not target:
+            continue
+        if "://" not in target:
+            target = ("socks5://" if scheme in {"socks", "socks5"} else "http://") + target
+        if scheme in {"http", "https"}:
+            result["HTTP_PROXY"] = target
+            result["HTTPS_PROXY"] = target
+        elif scheme in {"socks", "socks5", "all"}:
+            result["ALL_PROXY"] = target
+    return result
+
+
+def _merge_no_proxy(value: str) -> str:
+    """Merge a WinINET ProxyOverride value with the loopback exclusions."""
+
+    parts = [
+        part.strip()
+        for part in str(value or "").replace(";", ",").split(",")
+        if part.strip() and part.strip() != "<local>"
+    ]
+    return ",".join(dict.fromkeys([*parts, "localhost", "127.0.0.1", "::1"]))
+
+
 def _add_vendor_proxies(environment: dict[str, str], source: Mapping[str, str] | None) -> None:
     # The vendor CLI talks to public APIs and local Bread MCP independently.
     # urllib also discovers configured Windows HTTP proxies for GUI launches.
@@ -355,8 +435,16 @@ def _add_vendor_proxies(environment: dict[str, str], source: Mapping[str, str] |
             if system.get(scheme):
                 proxies[f"{scheme.upper()}_PROXY"] = system[scheme]
     if proxies.keys() - {"NO_PROXY"}:
-        excludes = [part.strip() for part in proxies.get("NO_PROXY", "").split(",") if part.strip()]
-        proxies["NO_PROXY"] = ",".join(dict.fromkeys([*excludes, "localhost", "127.0.0.1", "::1"]))
+        excludes = [
+            part.strip().strip("[]")
+            for part in proxies.get("NO_PROXY", "").split(",")
+            if part.strip()
+        ]
+        normalized = ",".join(dict.fromkeys([*excludes, "localhost", "127.0.0.1", "::1"]))
+        proxies["NO_PROXY"] = normalized
+        # httpx and urllib read the lowercase spelling first; keep both normalized so
+        # a stale bracketed IPv6 entry cannot reach the URL parser.
+        proxies["no_proxy"] = normalized
     environment.update(proxies)
 
 

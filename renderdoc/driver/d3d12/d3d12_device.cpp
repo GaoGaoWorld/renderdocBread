@@ -7778,7 +7778,7 @@ ID3D12GraphicsCommandListX *WrappedID3D12Device::GetInitialStateList()
     if(IsReplayMode(m_State))
     {
       D3D12MarkerRegion::Begin(initStateCurList,
-                               "!!!!RenderDoc Internal: ApplyInitialContents batched list");
+                               "!!!!BreadUltra Internal: ApplyInitialContents batched list");
     }
   }
 
@@ -11985,7 +11985,7 @@ void WrappedID3D12Device::ReplayLog(uint32_t startEventID, uint32_t endEventID,
     ScopedReplayTimingContext timingContext(ReplayTimingContext::InitialRestore);
     const bool descriptorIndependent = m_InternalCmds.pendingcmds.empty();
     {
-      D3D12MarkerRegion apply(GetQueue(), "!!!!RenderDoc Internal: ApplyInitialContents");
+      D3D12MarkerRegion apply(GetQueue(), "!!!!BreadUltra Internal: ApplyInitialContents");
       {
         ScopedReplayTimingSection timing(ReplayTimingSection::ApplyInitial);
         ApplyInitialContents(Process::GetEnvVariable(
@@ -12037,7 +12037,7 @@ void WrappedID3D12Device::ReplayLog(uint32_t startEventID, uint32_t endEventID,
   m_State = CaptureState::ActiveReplaying;
 
   D3D12MarkerRegion::Set(
-      GetQueue(), StringFormat::Fmt("!!!!RenderDoc Internal: RenderDoc Replay %d (%d): %u->%u",
+      GetQueue(), StringFormat::Fmt("!!!!BreadUltra Internal: BreadUltra Replay %d (%d): %u->%u",
                                     (int)replayType, (int)partial, startEventID, endEventID));
 
   if(!partial)

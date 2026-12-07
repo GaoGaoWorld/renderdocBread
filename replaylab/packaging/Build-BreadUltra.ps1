@@ -10,6 +10,7 @@ param(
     [string]$QtBin = '',
     [string]$BuildInputRoot = '',
     [string]$DotNetExecutable = '',
+    [string]$RuntimeDirectory = '',
     [switch]$SkipNativeBuild,
     [switch]$SkipRuntimeBuild,
     [switch]$AuditOnly,
@@ -18,11 +19,16 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$config = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'RenderDocBread.package.json') -Raw | ConvertFrom-Json
-# Reject stale generated versions before dependency restoration or any build.
+$config = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'BreadUltra.package.json') -Raw | ConvertFrom-Json
+# Reject incompatible release metadata and stale versions before dependency restoration.
 if (-not $PythonExecutable) { $PythonExecutable = (Get-Command python.exe -ErrorAction Stop).Source }
-& $PythonExecutable (Join-Path $PSScriptRoot 'version_policy.py') --check
-if ($LASTEXITCODE -ne 0) { throw 'Synchronize the Bread release identity with version_policy.py --write before building.' }
+& $PythonExecutable (Join-Path $PSScriptRoot 'release_policy.py') --check
+if ($LASTEXITCODE -ne 0) { throw 'Release policy or generated version validation failed.' }
+$layout = $config.portableLayout
+$buildPrincipal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $buildPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this release build from an elevated PowerShell. Startup verification launches the packaged executables with their requireAdministrator manifests.'
+}
 if (-not $Destination) { $Destination = Join-Path $repoRoot $config.destination }
 if (-not $BuildInputRoot) { $BuildInputRoot = Join-Path $repoRoot 'replaylab\output\build-inputs' }
 # Fail before the expensive native build if the sealed offline UEX apphost cannot be restored.
@@ -63,8 +69,8 @@ function Invoke-CheckedScript([string]$Script, [string[]]$Arguments) {
 
 # The default is a source build. An explicit installed ApplicationDirectory remains
 # a read-only compatibility input for incremental packaging, never a prerequisite.
-$nativeOutput = Join-Path $repoRoot 'output\RenderDocBread-native'
-$gui = Join-Path $nativeOutput 'RenderDocBread.exe'
+$nativeOutput = Join-Path $repoRoot 'output\BreadUltra-native'
+$gui = Join-Path $nativeOutput $layout.mainExecutable
 if ($ApplicationDirectory) { $ApplicationDirectory = (Resolve-Path -LiteralPath $ApplicationDirectory).Path }
 elseif ($SkipNativeBuild) { throw '-SkipNativeBuild requires an explicit -ApplicationDirectory.' }
 else { $ApplicationDirectory = $nativeOutput }
@@ -89,6 +95,10 @@ if (-not $SkipNativeBuild) {
             "/p:OutDir=$nativeOutput\" /p:SkipReplayLabRuntime=true /p:BuildProjectReferences=true
         if ($LASTEXITCODE -ne 0) { throw "Native build failed: $project. No running application was replaced." }
     }
+    & $msbuild (Join-Path $repoRoot $layout.launcherProject) /m:2 /t:Build `
+        /p:Configuration=Development /p:Platform=x64 "/p:SolutionDir=$repoRoot\" `
+        "/p:OutDir=$nativeOutput\" "/p:IntDir=$nativeOutput\launcher-obj\"
+    if ($LASTEXITCODE -ne 0) { throw 'Building the RenderDocBread release launcher failed.' }
     # The API bindings must come from the current core headers, not an old deployed PYD.
     New-Item -ItemType Directory -Force -Path (Join-Path $nativeOutput 'pymodules') | Out-Null
     foreach ($binding in @(@('pyrenderdoc_module.vcxproj', 'renderdoc.pyd'), @('qrenderdoc_module.vcxproj', 'qrenderdoc.pyd'))) {
@@ -99,13 +109,25 @@ if (-not $SkipNativeBuild) {
         Copy-Item -LiteralPath (Join-Path $nativeOutput $binding[1]) -Destination (Join-Path $nativeOutput ('pymodules\' + $binding[1])) -Force
     }
 } else {
-    $gui = Join-Path $ApplicationDirectory 'RenderDocBread.exe'
+    $gui = Join-Path $ApplicationDirectory $layout.mainExecutable
 }
-if (-not (Test-Path -LiteralPath $gui)) { throw "Build RenderDocBread.exe first: $gui" }
+foreach ($entry in @($gui, (Join-Path (Split-Path -Parent $gui) $layout.launcherExecutable))) {
+    if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) { throw "Missing native release input: $entry" }
+}
+$mainVersionInfo = (Get-Item -LiteralPath $gui).VersionInfo
+if ($mainVersionInfo.OriginalFilename -cne $layout.mainExecutable) { throw "Unexpected original executable filename: $gui" }
+foreach ($property in @('FileDescription', 'ProductName', 'InternalName')) {
+    if ($mainVersionInfo.$property -cne $layout.mainExecutableLabel) { throw "Unexpected $property for $gui" }
+}
+& $PythonExecutable (Join-Path $PSScriptRoot 'verify_windows_manifest.py') --application (Split-Path -Parent $gui)
+if ($LASTEXITCODE -ne 0) { throw 'Native release executables failed their embedded UAC manifest check.' }
+if (-not $RuntimeDirectory) {
+    $RuntimeDirectory = Join-Path $repoRoot 'replaylab\output\portable-runtime'
+}
 if (-not $SkipRuntimeBuild) {
-    Invoke-CheckedScript (Join-Path $PSScriptRoot 'Build-ReplayLabRuntime.ps1') @('-PythonExecutable', $PythonExecutable, '-PortableHosts')
+    Invoke-CheckedScript (Join-Path $PSScriptRoot 'Build-ReplayLabRuntime.ps1') @('-PythonExecutable', $PythonExecutable, '-PortableHosts', '-OutputDirectory', $RuntimeDirectory)
 }
-$runtime = Join-Path $repoRoot 'replaylab\output\portable-runtime'
+$runtime = (Resolve-Path -LiteralPath $RuntimeDirectory).Path
 $unityBundle = $paths.'unity-mcp'
 & $PythonExecutable -c 'import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);from prepare_unity_bundle import verify;verify(Path(sys.argv[2]))' $PSScriptRoot $unityBundle
 if ($LASTEXITCODE -ne 0) { throw 'Preparing the bundled Unity MCP runtime failed.' }
@@ -115,7 +137,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Preparing the bundled Unity MCP runtime failed
 if (-not $UexPublishDirectory) {
     $uexInputSource = if ($UexSource) { $UexSource } else { $paths.'uex-source' }
     # Always build an owned copy, preserving a caller's source and global.json too.
-    $UexSource = Join-Path $repoRoot 'output\RenderDocBread-tools\uex-source'
+    $UexSource = Join-Path $repoRoot 'output\BreadUltra-tools\uex-source'
     if ([IO.Path]::GetFullPath($uexInputSource) -ne [IO.Path]::GetFullPath($UexSource)) {
         New-Item -ItemType Directory -Force -Path $UexSource | Out-Null
         & $PythonExecutable (Join-Path $PSScriptRoot 'build_fs.py') copy --source $uexInputSource --destination $UexSource
@@ -125,12 +147,12 @@ if (-not $UexPublishDirectory) {
         if (-not (Test-Path -LiteralPath $project)) {
             throw 'A self-contained UEX publish is required. Supply -UexPublishDirectory, or -UexSource pointing to the patched UEX checkout.'
         }
-        $UexPublishDirectory = Join-Path $repoRoot 'output\RenderDocBread-tools\uex-win-x64'
+        $UexPublishDirectory = Join-Path $repoRoot 'output\BreadUltra-tools\uex-win-x64'
         $lockRoot = Join-Path $repoRoot 'replaylab\dependencies\uex-locks'
         & $PythonExecutable (Join-Path $PSScriptRoot 'build_fs.py') copy --source $lockRoot --destination $UexSource
         if ($LASTEXITCODE -ne 0) { throw 'Copying the UEX dependency locks failed.' }
         # Resolve the SDK from an application-owned working directory, not a caller's global.json.
-        $sdkSelection = Join-Path $repoRoot 'output\RenderDocBread-tools\dotnet-sdk'
+        $sdkSelection = Join-Path $repoRoot 'output\BreadUltra-tools\dotnet-sdk'
         New-Item -ItemType Directory -Force -Path $sdkSelection | Out-Null
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dotnet-sdk.global.json') -Destination (Join-Path $sdkSelection 'global.json') -Force
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dotnet-sdk.global.json') -Destination (Join-Path $UexSource 'global.json') -Force
@@ -138,7 +160,7 @@ if (-not $UexPublishDirectory) {
         try {
         $selectedSdk = & $DotNetExecutable --version
         if ($LASTEXITCODE -ne 0 -or $selectedSdk -ne '10.0.302') { throw 'The pinned .NET SDK 10.0.302 could not be selected.' }
-        $nugetPackages = Join-Path $repoRoot 'output\RenderDocBread-tools\nuget-packages'
+        $nugetPackages = Join-Path $repoRoot 'output\BreadUltra-tools\nuget-packages'
         & $DotNetExecutable restore $project -r win-x64 --locked-mode --source $paths.'nuget-feed' --packages $nugetPackages `
             -p:CUE4PARSE_SKIP_NATIVE=true -p:SelfContained=true -p:RuntimeFrameworkVersion=10.0.10 -p:NuGetAudit=false
         if ($LASTEXITCODE -ne 0) { throw 'Offline restore of the locked UEX dependencies failed.' }

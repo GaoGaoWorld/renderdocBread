@@ -396,7 +396,7 @@ struct LogLine
 
     // we assume that the logcat filters have worked, so ignore the logcat tag here. Just check if
     // it's ours or not
-    bool ownLog = !strncmp(&line[idx], "renderdoc", 9);
+    bool ownLog = !strncmp(&line[idx], "breadultra", 9);
     while(idx < line.length() && line[idx] != '(')
       idx++;
 
@@ -719,7 +719,7 @@ void LogcatThread::Tick()
   //
   // This gives us all messages from renderdoc since the last timestamp.
   rdcstr command =
-      StringFormat::Fmt("logcat -t %u -v brief -s renderdoc:* libc:* DEBUG:*", lineBacklog);
+      StringFormat::Fmt("logcat -t %u -v brief -s breadultra:* libc:* DEBUG:*", lineBacklog);
 
   rdcstr logcat = Android::adbExecCommand(deviceID, command, ".", true).strStdout.trimmed();
 
@@ -814,7 +814,7 @@ TEST_CASE("Test that log line parsing is robust", "[android]")
     LogLine line;
 
     const char *valid_text =
-        R"(I/renderdoc( 1234): @1234567812345678@ RDOC 001234: [01:02:03]         filename.cpp( 123) - Warning - Hello)";
+        R"(I/breadultra( 1234): @1234567812345678@ RDOC 001234: [01:02:03]         filename.cpp( 123) - Warning - Hello)";
 
     CHECK(line.parse(valid_text) == true);
 
@@ -828,7 +828,7 @@ TEST_CASE("Test that log line parsing is robust", "[android]")
     LogLine highpid;
 
     const char *highpid_text =
-        R"(I/renderdoc(12345678): @1234567812345678@ RDOC 12345678: [01:02:03]         filename.cpp( 123) - Warning - Hello)";
+        R"(I/breadultra(12345678): @1234567812345678@ RDOC 12345678: [01:02:03]         filename.cpp( 123) - Warning - Hello)";
 
     CHECK(highpid.parse(highpid_text) == true);
 
@@ -842,7 +842,7 @@ TEST_CASE("Test that log line parsing is robust", "[android]")
     LogLine longname;
 
     const char *longname_text =
-        R"(I/renderdoc( 1234): @1234567812345678@ RDOC 001234: [01:02:03] a_very_long_source_filename.cpp( 123) - Warning - Hello)";
+        R"(I/breadultra( 1234): @1234567812345678@ RDOC 001234: [01:02:03] a_very_long_source_filename.cpp( 123) - Warning - Hello)";
 
     CHECK(longname.parse(longname_text) == true);
 
@@ -856,7 +856,7 @@ TEST_CASE("Test that log line parsing is robust", "[android]")
     LogLine longlinenum;
 
     const char *longlinenum_text =
-        R"(I/renderdoc( 1234): @1234567812345678@ RDOC 001234: [01:02:03]         filename.cpp(12345678) - Warning - Hello)";
+        R"(I/breadultra( 1234): @1234567812345678@ RDOC 001234: [01:02:03]         filename.cpp(12345678) - Warning - Hello)";
 
     CHECK(longlinenum.parse(longlinenum_text) == true);
 
@@ -871,7 +871,7 @@ TEST_CASE("Test that log line parsing is robust", "[android]")
   SECTION("Invalid strings - truncated")
   {
     rdcstr truncated =
-        R"(I/renderdoc( 1234): @1234567812345678@ RDOC 001234: [01:02:03]         filename.cpp( 123) - Warning - H)";
+        R"(I/breadultra( 1234): @1234567812345678@ RDOC 001234: [01:02:03]         filename.cpp( 123) - Warning - H)";
 
     LogLine working;
     CHECK(working.parse(truncated) == true);

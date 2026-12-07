@@ -12,11 +12,15 @@ from pathlib import Path
 import pytest
 
 from replaylab_agent import mcp_proxy
+from replaylab_agent.agent_context import ProviderContext
+from replaylab_agent.agent_protocol import CHILD_EFFECTS
 from replaylab_agent.errors import ConfigurationError, PolicyError
+from replaylab_agent.native_mcp import build_native_mcp_route
 from replaylab_agent.policy import (
     AGENT_LOCAL_TOOLS,
     CORE_DIRECT_TOOLS,
     EFFECTFUL_TOOLS,
+    NON_AGENT_HOST_TOOLS,
     READ_ONLY_TOOLS,
     TOOL_EFFECTS,
     tool_call_effects,
@@ -24,6 +28,7 @@ from replaylab_agent.policy import (
     tool_effects,
     validate_registered_tool_effect_manifest,
 )
+from replaylab_agent.profiles import Profile
 from replaylab_agent.skill_gateway import DIRECTORY_TOOL, INVOKE_TOOL
 from replaylab_agent.tool_scope import ToolCallScope
 
@@ -132,6 +137,23 @@ def test_workspace_ui_readback_is_direct_and_read_only() -> None:
     assert tool_effects("get_shader_workspace_ui_state") == frozenset()
 
 
+@pytest.mark.parametrize("session", ["", "invalid-session"])
+def test_pinned_window_without_valid_capture_session_has_status_only(tmp_path, session) -> None:
+    host = tmp_path / "BreadMCP.exe"
+    host.touch()
+    request = ProviderContext(Profile("replay", "codex"), "", "test-window", {
+        "capture": {"loaded": True, "captureSessionId": session},
+    }, None, mcp_executable=host)
+    route = build_native_mcp_route(request, workspace=tmp_path, event_root=tmp_path,
+                                   allowed_effects=CHILD_EFFECTS)
+    expected = AGENT_LOCAL_TOOLS | {"read_evidence_file", "get_capture_status",
+                                    "get_current_renderdoc_context", "get_host_runtime_status"}
+    assert route.allowed_tools == route.visible_tools == expected
+    assert not route.effects
+    args = mcp_proxy._parser().parse_args(route.args[3:])
+    assert mcp_proxy._validate_configuration(args)[2] == expected
+
+
 def test_effect_manifest_exactly_matches_the_live_first_party_host() -> None:
     from src import server
 
@@ -143,7 +165,8 @@ def test_effect_manifest_exactly_matches_the_live_first_party_host() -> None:
     # The task-local review also has a Host entry for direct integrations. It
     # records Agent telemetry only and grants no capture/workspace effects.
     assert registered & AGENT_LOCAL_TOOLS == {"record_task_review"}
-    effect_registered = registered - {"record_task_review"}
+    assert NON_AGENT_HOST_TOOLS <= registered
+    effect_registered = registered - AGENT_LOCAL_TOOLS - NON_AGENT_HOST_TOOLS
     assert validate_registered_tool_effect_manifest(registered) == effect_registered
     assert READ_ONLY_TOOLS | EFFECTFUL_TOOLS == effect_registered
     assert frozenset(TOOL_EFFECTS) == EFFECTFUL_TOOLS
@@ -183,6 +206,76 @@ def test_runtime_host_drift_only_hides_affected_operations(monkeypatch) -> None:
     assert granted == frozenset({"inspect_event"})
     assert any(item["name"] == "compile_shader_workspace" and
                item["reason"] == "no-coherent-effect-declaration" for item in diagnostics)
+
+
+def test_host_only_operations_have_no_agent_effect_or_grant() -> None:
+    all_registered = READ_ONLY_TOOLS | EFFECTFUL_TOOLS | NON_AGENT_HOST_TOOLS
+    requested = frozenset({"inspect_event"})
+    granted, diagnostics = mcp_proxy._compatible_host_grant(tuple(all_registered), requested)
+    assert granted == requested
+    assert not diagnostics
+
+    granted, diagnostics = mcp_proxy._compatible_host_grant(
+        tuple(all_registered), requested | NON_AGENT_HOST_TOOLS,
+    )
+    assert granted == requested
+    assert {row["name"]: row["reason"] for row in diagnostics} == {
+        name: "outside-agent-task-catalog" for name in NON_AGENT_HOST_TOOLS
+    }
+    for name in NON_AGENT_HOST_TOOLS:
+        assert not tool_admissible_at_effect_ceiling(name, CHILD_EFFECTS)
+        with pytest.raises(PolicyError, match="outside the Agent task catalog"):
+            tool_call_effects(name, {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preset", ["codex", "claude-code-acp", "openai"])
+async def test_rendering_workflow_schemas_survive_each_provider_route(tmp_path, regular_python, preset) -> None:
+    from mcp import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+    from replaylab_agent.policy import LIVE_CAPTURE_TOOLS
+
+    context = ProviderContext(Profile("replay", preset), "", "workflow-schema-check", {
+        "capture": {"loaded": True, "captureSessionId": "a" * 32},
+    }, None, mcp_executable=Path(regular_python))
+    private_catalog = preset == "openai"
+    route = build_native_mcp_route(context, workspace=tmp_path, event_root=tmp_path / "events",
+                                   allowed_effects=CHILD_EFFECTS, full_host_catalog=private_catalog)
+    args = list(route.args)
+    host_arg = args.index("--host-arg")
+    args[host_arg:host_arg + 2] = ["--host-arg=-m", "--host-arg=src.server"]
+    parameters = StdioServerParameters(command=route.command, args=args,
+                                        env={**os.environ, **route.env})
+
+    direct_fields = {
+        "publish_visual_reply": {"title", "cards"},
+        "read_shader_workspace_source": {"workspace_id", "capture_session_id", "source_sha256"},
+        "finish_shader_workspace_organization": {"workspace_path", "source_review_policy"},
+        "inspect_frame_render_stage": {"flow_id", "event_id"},
+        "begin_unity_restoration": {"event_id", "project_path", "reference"},
+        "recover_replay": set(),
+    }
+    lazy_name = "plan_unity_restoration_recovery"
+    with proxy_stderr(tmp_path / "workflow.stderr.log") as errlog:
+        async with stdio_client(parameters, errlog=errlog) as streams:
+            async with ClientSession(*streams) as session:
+                await session.initialize()
+                listed = {tool.name: tool for tool in (await session.list_tools()).tools}
+                assert not listed.keys() & LIVE_CAPTURE_TOOLS
+                assert "start_local_command" not in listed
+                for name, expected in direct_fields.items():
+                    assert listed[name].inputSchema.get("properties", {}).keys() >= expected
+                schemas = listed["publish_visual_reply"].inputSchema["$defs"]
+                assert "codeBlocks" in schemas["Node"]["properties"]
+                assert "sourceRanges" in schemas["CodeBlock"]["properties"]
+                if private_catalog:
+                    assert "properties" in listed[lazy_name].inputSchema
+                else:
+                    assert lazy_name not in listed
+                    result = await session.call_tool(DIRECTORY_TOOL, {"tool": lazy_name})
+                    contract = json.loads(result.content[0].text)
+                    assert contract["invokeWith"] == INVOKE_TOOL
+                    assert "properties" in contract["tool"]["inputSchema"]
 
 
 @pytest.mark.asyncio
@@ -886,12 +979,12 @@ def test_skill_problem_does_not_block_a_task_scoped_host_route(tmp_path: Path) -
 
 
 def test_local_intent_tools_are_never_part_of_the_host_effect_manifest() -> None:
-    from replaylab_agent.policy import AGENT_LOCAL_TOOLS
-
-    assert not (AGENT_LOCAL_TOOLS & (READ_ONLY_TOOLS | EFFECTFUL_TOOLS | frozenset(TOOL_EFFECTS)))
-    # A Host that does not register them still validates: they are filter-owned.
-    validate_registered_tool_effect_manifest(
-        (READ_ONLY_TOOLS | EFFECTFUL_TOOLS) | AGENT_LOCAL_TOOLS)
+    agent_tools = READ_ONLY_TOOLS | EFFECTFUL_TOOLS
+    assert not (AGENT_LOCAL_TOOLS & (agent_tools | frozenset(TOOL_EFFECTS) | NON_AGENT_HOST_TOOLS))
+    # The Agent owns these operations even if a Host also provides a compatible entry point.
+    host_tools = agent_tools | NON_AGENT_HOST_TOOLS
+    assert validate_registered_tool_effect_manifest(host_tools) == agent_tools
+    assert validate_registered_tool_effect_manifest(host_tools | AGENT_LOCAL_TOOLS) == agent_tools
     for name in AGENT_LOCAL_TOOLS:
         assert tool_call_effects(name, {}) == frozenset()
 

@@ -1,12 +1,14 @@
 # RenderDoc Custom Fork — AI Reference
 
-> **Read BOTH this file and [`AGENTS.md`](./AGENTS.md) before making changes — together they are one unified rule set.** Claude Code reads `CLAUDE.md`; OpenAI Codex and other agents read `AGENTS.md`; each points at the other so neither agent misses a rule. They are complementary, not duplicates: **`CLAUDE.md`** is canonical for project structure, the build/release pipeline, upstream sync, and pitfalls; **`AGENTS.md`** is canonical for the UI/Bread **localization (i18n) rules**. If a rule's home is the other file, follow it there and keep the two in sync.
+@AGENTS.md
+
+Begin with the shared [repository rule index](./AGENTS.md#repository-rules) and read this reference before making changes. This file owns project structure, development builds and deployment, persistent-data compatibility, branch handling, and upstream synchronization for all clients.
 
 This is a custom fork of [RenderDoc](https://github.com/baldurk/renderdoc) with feature-hiding modifications. The local `upstream` remote points to `crossous/renderdoc`; our `origin` is [Straw1997/renderdocBread](https://github.com/Straw1997/renderdocBread). Renaming the GitHub repository does not require renaming an existing checkout directory or recreating its GitHub Desktop entry.
 
 The user-visible AI product brand is **Bread** / **Bread AI**. Legacy `ReplayLab` protocol, storage, executable and translation-context identifiers remain compatible; existing user project names and paths are preserved. The canonical branding rules are in [AGENTS.md](./AGENTS.md#product-name-and-compatibility).
 
-Pytest scratch data must stay outside every source checkout. Do not pass a repository-relative or repository-contained `--basetemp`; normally omit it and let pytest use the operating-system temp directory. Named scratch paths belong below the absolute system temp directory and must be cleaned after the run.
+Use the [shared tooling rules](./AGENTS.md#tooling) for pytest scratch directories.
 
 ## Persistent data compatibility
 
@@ -40,22 +42,23 @@ This fork renames/hides RenderDoc identifiers to avoid detection. Key customizat
 
 | Official Name | Custom Name | Source Project |
 |---|---|---|
-| `qrenderdoc.exe` | `RenderDocBread.exe` | `qrenderdoc/qrenderdoc_local.vcxproj` |
-| `renderdoccmd.exe` | `render_soco_doccmd.exe` | `renderdoccmd/renderdoccmd.vcxproj` |
-| `renderdocshim32.dll` | `render_soco_docshim32.dll` | `renderdocshim/renderdocshim.vcxproj` |
-| `renderdocshim64.dll` | `render_soco_docshim64.dll` | (same) |
+| `qrenderdoc.exe` | `RdcBread.exe` | `qrenderdoc/qrenderdoc_local.vcxproj` |
+| *(portable launcher)* | `RenderDocBread.exe` | `util/launcher/RenderDocBreadLauncher.vcxproj` |
+| `renderdoccmd.exe` | `BreadLaunch.exe` | `renderdoccmd/renderdoccmd.vcxproj` |
+| `renderdocshim32.dll` | `BreadShim32.dll` | `renderdocshim/renderdocshim.vcxproj` |
+| `renderdocshim64.dll` | `BreadShim64.dll` | (same) |
 | `renderdoc.dll` | `renderdoc.dll` (unchanged) | `renderdoc/renderdoc.vcxproj` |
 | *(no equivalent)* | `system_load.dll` | `renderdoc/renderdoc_no_export.vcxproj` |
 | `librenderdoc.so` | `libVIVO50_SystemLoad.so` | (cmake, see `renderdoc/common/globalconfig.h`) |
 
-**`system_load.dll`** is the `renderdoc_no_export` project — a copy of renderdoc.dll built without COM exports, used for injection into target processes while hiding the renderdoc identity. Its vcxproj must be kept in sync with `renderdoc.vcxproj` when upstream adds new source files (this has caused link errors before, e.g. `controlflow.cpp` was missing after v1.43 rebase).
+**`system_load.dll`** is the `renderdoc_no_export` project — a copy of renderdoc.dll built without COM exports, used by the capture loader into target processes while hiding the renderdoc identity. Its vcxproj must be kept in sync with `renderdoc.vcxproj` when upstream adds new source files (this has caused link errors before, e.g. `controlflow.cpp` was missing after v1.43 rebase).
 
 ### Other Custom Modifications
 
 - **Detours inline hooking** (`renderdoc/3rdparty/Detours/`) — replaces IAT hooking for DX11/DX12 (`acb33f563`)
 - **EGLImage support on Android** — custom GL extension wrappers (`df84c23fc`)
 - **UI customizations** — LiveCapture window style changes, Diagnostic_Log window
-- **PE parsing for injection** — `renderdoc/os/win32/win32_pe_parse.cpp`
+- **PE parsing for module loading** — `renderdoc/os/win32/win32_pe_parse.cpp`
 - **AGS suppression** — `renderdoc/driver/d3d12/d3d12_device_wrap.cpp`
 
 ---
@@ -66,24 +69,27 @@ The user must explicitly authorize building a release package for the current
 task before running the packaging entry point. A local Development update
 follows [Development update delivery](#development-update-delivery).
 
-**Before every packaging/release task, read
+**Before every packaging/release task, read the shared
+[`replaylab/packaging/BreadUltra.package.json`](./replaylab/packaging/BreadUltra.package.json),
 [`replaylab/packaging/RELEASE_REQUIREMENTS.md`](./replaylab/packaging/RELEASE_REQUIREMENTS.md),
 [`replaylab/packaging/README.md`](./replaylab/packaging/README.md), and
 [`replaylab/dependencies/README.md`](./replaylab/dependencies/README.md).**
-They define the standing edition/dependency policy, source and binary consistency,
-isolated build routes, required checks and delivery evidence. Follow the checked-in
-requirements without asking the user to repeat decisions recorded there. This section
-is the release entry point; keep detailed requirements in `RELEASE_REQUIREMENTS.md`
-and executable commands/options in the packaging README and scripts.
+Use the shared release configuration for the artifact layout, versioning, updater
+metadata, and workflow policy. Run `python replaylab/packaging/release_policy.py --check`
+from the repository root before packaging or preparing GitHub publication. The release
+requirements and packaging README explain the build choices and required delivery evidence.
+Follow the same files in all AI clients and obtain current-task authorization for each
+operation described in [Branch and release completion](#branch-and-release-completion).
 
-The Windows application and release archive are named **RenderDocBread**. Bread AI remains
-its assistant brand. Existing ReplayLab protocol/storage identifiers, RenderDoc core DLL and
-capture/injection helper executable names remain compatible.
+The project is **BreadUltra** and its assistant is **Bread AI**. The Windows main
+application uses `RdcBread.exe` and the `RdcBread` window and file labels.
+Portable releases use the `RenderDocBread` archive and directory names for existing
+update installations. The bundled `RenderDocBread.exe` starts `RdcBread.exe`.
 
-Run `PACKAGE_RENDERDOCBREAD.cmd` at the repository root, or:
+From an elevated PowerShell at the repository root, run `PACKAGE_BREADULTRA.cmd` or:
 
 ```powershell
-./replaylab/packaging/Build-RenderDocBread.ps1
+./replaylab/packaging/Build-BreadUltra.ps1
 ```
 
 After an ordinary clone, run `./replaylab/packaging/Restore-BuildEnvironment.ps1`.
@@ -94,13 +100,12 @@ The sealed build inputs and
 redistribution inventory are in `replaylab/dependencies`; `Restore-BuildEnvironment.ps1`
 creates the offline locked build environment without a pre-existing Development install.
 The build keeps the running application's deployed files untouched, builds the GUI in
-`output/RenderDocBread-native`, freezes the AI/MCP sidecars, publishes self-contained UEX,
+`output/BreadUltra-native`, freezes the AI/MCP sidecars, publishes self-contained UEX,
 and assembles a private temporary staging directory. It validates translations, runtime
 hashes, pinned Shader compilers/language server, complete skill folders, relative paths,
 VC runtime DLLs and relocated executable startup before writing
 the standard `dist/RenderDocBread-<version>-win-x64.zip` plus SHA-256. It never stops live processes.
 Read `replaylab/packaging/README.md` for dependencies, overrides and verification limits.
-The package configuration is `replaylab/packaging/RenderDocBread.package.json`.
 
 No credentials, profiles, conversations, capture data, user projects, build objects or
 caches are release inputs. The source application is read-only; package assembly must not
@@ -111,19 +116,9 @@ Use `/m:2` and an explicit `SolutionDir` for the GUI; do not run concurrent nati
 
 ## Branch and release completion
 
-Develop and validate features on a local task branch. Leave the changes
-uncommitted and keep the branch available for further review. A task can be
-complete for local testing while still awaiting the user's approval to submit.
-Development deployment and successful checks grant no Git or release authority.
-
-Wait for the user to confirm the work and explicitly authorize the intended
-step for the current task. The gates cover local commits, remote pushes, PR
-creation, merging, local or remote branch deletion, release packaging, tagging,
-uploading and publishing. A request to commit alone authorizes a local commit.
-The user may authorize multiple named steps together. Apply the same rule to
-documentation-only changes and draft releases. A requested rollback authorizes
-only the targeted correction. Use a history-preserving revert for a published
-merge and retain the local development work.
+Apply the [shared approval requirements](./AGENTS.md#branch-and-release-completion-mandatory)
+to local and remote operations, documentation changes, and draft releases. Use
+a history-preserving revert for a published merge and retain local development work.
 
 1. Use an isolated worktree when the original checkout is dirty. Preserve user
    changes and unrelated branches. Base new task branches on the current
@@ -172,7 +167,7 @@ version cannot save them, as explicitly confirmed on 2026-11-05. It does not
 authorize discarding unsaved Shader/source edits or overwriting conflicting
 user-authored files. Packaging remains isolated from a running application.
 
-Use `x64/Development/RenderDocBread.exe` as the Windows Development entry point.
+Use `x64/Development/RdcBread.exe` as the Windows Development entry point.
 A deployed copy selects the AgentHost beside it using the runtime manifest.
 The repository virtual environment is a fallback for undeployed builds and
 `REPLAYLAB_AI_CLI` remains available for an explicit test override.

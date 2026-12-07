@@ -34,8 +34,8 @@ def persistent(adapter, tmp_path):
     ctrl.RemoveTargetShaderReplacementChecked = remove
     ctrl.FreeTargetResource = lambda target: ctrl.freed.append(target)
     # The prior edit belongs to another native owner, without bridge registry.
-    ctrl.reflection.raw = b"native-prior-edited-shader"
-    params["expectedOriginalSha256"] = hashlib.sha256(ctrl.reflection.raw).hexdigest()
+    ctrl.reflection.rawBytes = b"native-prior-edited-shader"
+    params["expectedOriginalSha256"] = hashlib.sha256(ctrl.reflection.rawBytes).hexdigest()
     source = "float x = 0.25;\n"
     params.update(ownerId="editor", requestGeneration=1, source=source,
                   sourcePath=str(tmp_path / "shader.hlsl"),

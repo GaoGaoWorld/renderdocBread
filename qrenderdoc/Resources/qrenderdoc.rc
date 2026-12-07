@@ -85,12 +85,12 @@ BEGIN
         BLOCK "080904b0"
         BEGIN
             VALUE "CompanyName", "Baldur Karlsson"
-            VALUE "FileDescription", "RenderDocBread"
+            VALUE "FileDescription", "RdcBread"
             VALUE "FileVersion", BREAD_FILE_VERSION_STRING
-            VALUE "InternalName", "RenderDocBread"
+            VALUE "InternalName", "RdcBread"
             VALUE "LegalCopyright", "Copyright © 2026 Baldur Karlsson"
-            VALUE "OriginalFilename", "RenderDocBread.exe"
-            VALUE "ProductName", "RenderDocBread"
+            VALUE "OriginalFilename", "RdcBread.exe"
+            VALUE "ProductName", "RdcBread"
             VALUE "ProductVersion", BREAD_FULL_VERSION_STRING
         END
     END

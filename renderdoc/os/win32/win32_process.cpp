@@ -38,8 +38,17 @@
 #include <iostream>
 
 RDOC_CONFIG(rdcstr, Inject_CustomDLLPath, "",
-            "Path to a custom DLL to inject instead of the default system_load.dll. "
+            "Custom module path to load in place of the default BreadCapture.dll. "
             "Leave empty to use the default. The DLL must match the target process architecture.");
+RDOC_CONFIG(rdcstr, Inject_Method, "auto",
+            "Module load method: auto, remote thread, "
+            "nt_create_thread_ex, rtl_create_user_thread, queue_user_apc, early_bird_apc, or "
+            "existing thread context (suspend a thread, redirect its instruction pointer).");
+RDOC_CONFIG(rdcstr, Inject_GlobalHookMode, "auto",
+            "Global hook mode: auto (try appinit then window_hook), appinit, window_hook, or "
+            "window_hook_getmessage.");
+#include "bread_inject_status.h"
+#include "win32_inject_shared.h"
 #include "win32_pe_parse.h"
 
 #include <string>
@@ -143,7 +152,7 @@ static void ApplyEnvModifications(EnvMap &envValues,
 
 // on windows we apply environment changes here, after process initialisation
 // but before any real work (in RenderDoc::Initialise) so that we support
-// injecting the dll into processes we didn't launch (ie didn't control the
+// loading the module into processes we did not start (ie did not control the
 // starting environment for), or even the application loading the dll itself
 // without any interaction with our replay app.
 void Process::ApplyEnvironmentModification()
@@ -269,51 +278,580 @@ extern "C" __declspec(dllexport) void __cdecl INTERNAL_ApplyEnvMods(void *ignore
   Process::ApplyEnvironmentModification();
 }
 
-void InjectDLL(HANDLE hProcess, rdcwstr libName)
+typedef LONG(NTAPI *pNtCreateThreadEx)(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess,
+                                       LPVOID ObjectAttributes, HANDLE ProcessHandle,
+                                       LPTHREAD_START_ROUTINE StartRoutine, LPVOID Argument,
+                                       ULONG CreateFlags, SIZE_T ZeroBits, SIZE_T StackSize,
+                                       SIZE_T MaximumStackSize, LPVOID AttributeList);
+
+// Enable debug privilege once per loader process. Without it, protected/elevated targets refuse
+// with ERROR_ACCESS_DENIED even when the account is an administrator and the token is elevated.
+static void EnableDebugPrivilegeOnce()
 {
+  static bool attempted = false;
+  if(attempted)
+    return;
+  attempted = true;
+
+  HANDLE token = NULL;
+  if(!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+    return;
+
+  LUID luid = {};
+  if(LookupPrivilegeValueW(NULL, SE_DEBUG_NAME, &luid))
+  {
+    TOKEN_PRIVILEGES privileges = {};
+    privileges.PrivilegeCount = 1;
+    privileges.Privileges[0].Luid = luid;
+    privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    AdjustTokenPrivileges(token, FALSE, &privileges, sizeof(privileges), NULL, NULL);
+  }
+  CloseHandle(token);
+}
+
+struct ScopedInjectInitMapping
+{
+  HANDLE mapping = NULL;
+  RdcInjectInitData *data = NULL;
+
+  bool Create(DWORD pid, const rdcstr &capturefile, const rdcstr &debugLogfile,
+              const CaptureOptions &opts, const rdcarray<EnvironmentModification> &env)
+  {
+    char mappingName[128] = {0};
+    FormatRdcInjectInitMappingName(pid, mappingName, sizeof(mappingName));
+    mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
+                                 sizeof(RdcInjectInitData), mappingName);
+    if(!mapping)
+      return false;
+
+    data = (RdcInjectInitData *)MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
+                                              sizeof(RdcInjectInitData));
+    if(!data)
+    {
+      CloseHandle(mapping);
+      mapping = NULL;
+      return false;
+    }
+
+    memset(data, 0, sizeof(RdcInjectInitData));
+    data->magic = RDC_INJECT_INIT_MAGIC;
+    data->version = RDC_INJECT_INIT_VERSION;
+    data->opts = opts;
+    if(!capturefile.empty())
+      strncpy_s(data->capfile, capturefile.c_str(), _TRUNCATE);
+    if(!debugLogfile.empty())
+      strncpy_s(data->debuglog, debugLogfile.c_str(), _TRUNCATE);
+
+    uint32_t count = 0;
+    for(const EnvironmentModification &e : env)
+    {
+      if(count >= 32)
+        break;
+      rdcstr trimmed = e.name.trimmed();
+      if(trimmed.empty())
+        continue;
+      strncpy_s(data->env[count].name, trimmed.c_str(), _TRUNCATE);
+      strncpy_s(data->env[count].value, e.value.c_str(), _TRUNCATE);
+      data->env[count].mod = (uint32_t)e.mod;
+      data->env[count].sep = (uint32_t)e.sep;
+      count++;
+    }
+    data->envCount = count;
+    return true;
+  }
+
+  ~ScopedInjectInitMapping()
+  {
+    if(data)
+      UnmapViewOfFile(data);
+    if(mapping)
+      CloseHandle(mapping);
+  }
+};
+
+uintptr_t FindRemoteDLL(DWORD pid, rdcstr libName);
+
+static bool InjectDLLWithMethod(HANDLE hProcess, DWORD pid, HANDLE hPrimaryThread,
+                                const rdcwstr &libName, const rdcstr &method,
+                                DWORD &outLastError, rdcstr &outMethodUsed,
+                                void **outDeferredRemoteMem = NULL,
+                                BreadStatusData *injectStatus = NULL)
+{
+  outLastError = 0;
+  if(outDeferredRemoteMem)
+    *outDeferredRemoteMem = NULL;
+
+  BreadStatusStage(injectStatus, BreadStage_InjectorStart, "resolving injection primitives");
+
   wchar_t dllPath[MAX_PATH + 1] = {0};
   wcscpy_s(dllPath, libName.c_str());
 
   static HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
-
   if(kernel32 == NULL)
   {
+    outLastError = GetLastError();
     RDCERR("Couldn't get handle for kernel32.dll");
-    return;
+    BreadStatusStage(injectStatus, BreadStage_Failed, "kernel32 unavailable", outLastError);
+    return false;
+  }
+
+  LPTHREAD_START_ROUTINE loadLibW = (LPTHREAD_START_ROUTINE)GetProcAddress(kernel32, "LoadLibraryW");
+  if(loadLibW == NULL)
+  {
+    outLastError = GetLastError();
+    RDCERR("Couldn't resolve LoadLibraryW");
+    BreadStatusStage(injectStatus, BreadStage_Failed, "LoadLibraryW unresolved", outLastError);
+    return false;
   }
 
   void *remoteMem =
-      VirtualAllocEx(hProcess, NULL, sizeof(dllPath), MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-  if(remoteMem)
+      VirtualAllocEx(hProcess, NULL, sizeof(dllPath), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  if(!remoteMem)
   {
-    BOOL success = WriteProcessMemory(hProcess, remoteMem, (void *)dllPath, sizeof(dllPath), NULL);
-    if(success)
+    outLastError = GetLastError();
+    RDCERR("Couldn't allocate remote memory for DLL '%ls': %u", libName.c_str(), outLastError);
+    BreadStatusStage(injectStatus, BreadStage_Failed, "VirtualAllocEx failed", outLastError);
+    return false;
+  }
+
+  BreadStatusStage(injectStatus, BreadStage_RemoteMemoryAllocated, "remote argument page allocated");
+
+  if(!WriteProcessMemory(hProcess, remoteMem, (void *)dllPath, sizeof(dllPath), NULL))
+  {
+    outLastError = GetLastError();
+    RDCERR("Couldn't write remote memory %p with dllPath '%ls': %u", remoteMem, dllPath,
+           outLastError);
+    BreadStatusStage(injectStatus, BreadStage_Failed, "WriteProcessMemory failed", outLastError);
+    VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+    return false;
+  }
+
+  BreadStatusStage(injectStatus, BreadStage_RemoteMemoryWritten, "module path written");
+
+  rdcstr normalized = strlower(method);
+  if(normalized.empty() || normalized == "auto")
+    normalized = "create_remote_thread";
+
+  // Thread execution hijack ("劫持"): suspend an existing thread, point its instruction pointer at a
+  // small stub that calls LoadLibraryW, then let the stub restore the original register/stack/RIP
+  // state. No new thread is created, so thread-creation callbacks and CreateRemoteThread watches
+  // never fire.
+  if(normalized == "thread_hijack")
+  {
+    outMethodUsed = "thread_hijack";
+
+    HANDLE hThread = hPrimaryThread;
+    bool ownThread = false;
+    if(hThread == NULL)
     {
-      HANDLE hThread = CreateRemoteThread(
-          hProcess, NULL, 1024 * 1024U,
-          (LPTHREAD_START_ROUTINE)GetProcAddress(kernel32, "LoadLibraryW"), remoteMem, 0, NULL);
-      if(hThread)
+      HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+      if(snap != INVALID_HANDLE_VALUE)
       {
-        WaitForSingleObject(hThread, INFINITE);
-        CloseHandle(hThread);
+        THREADENTRY32 te = {};
+        te.dwSize = sizeof(te);
+        if(Thread32First(snap, &te))
+        {
+          do
+          {
+            if(te.th32OwnerProcessID == pid && te.th32ThreadID != GetCurrentThreadId())
+            {
+              hThread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT |
+                                       THREAD_QUERY_INFORMATION,
+                                   FALSE, te.th32ThreadID);
+              if(hThread)
+              {
+                ownThread = true;
+                break;
+              }
+            }
+          } while(Thread32Next(snap, &te));
+        }
+        CloseHandle(snap);
       }
-      else
+    }
+
+    if(hThread == NULL)
+    {
+      outLastError = GetLastError();
+      BreadStatusStage(injectStatus, BreadStage_Failed, "thread hijack: no thread available",
+                       outLastError);
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      return false;
+    }
+
+    if(SuspendThread(hThread) == (DWORD)-1)
+    {
+      outLastError = GetLastError();
+      BreadStatusStage(injectStatus, BreadStage_Failed, "thread hijack: SuspendThread failed",
+                       outLastError);
+      if(ownThread)
+        CloseHandle(hThread);
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      return false;
+    }
+
+    CONTEXT original = {};
+    original.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    if(!GetThreadContext(hThread, &original))
+    {
+      outLastError = GetLastError();
+      ResumeThread(hThread);
+      BreadStatusStage(injectStatus, BreadStage_Failed, "thread hijack: GetThreadContext failed",
+                       outLastError);
+      if(ownThread)
+        CloseHandle(hThread);
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      return false;
+    }
+
+    BreadStatusStage(injectStatus, BreadStage_RemoteCallQueued,
+                     "thread hijack: thread suspended");
+
+    void *remoteCode = VirtualAllocEx(hProcess, NULL, 128, MEM_COMMIT | MEM_RESERVE,
+                                      PAGE_EXECUTE_READWRITE);
+    if(remoteCode == NULL)
+    {
+      outLastError = GetLastError();
+      ResumeThread(hThread);
+      BreadStatusStage(injectStatus, BreadStage_Failed, "thread hijack: VirtualAllocEx failed",
+                       outLastError);
+      if(ownThread)
+        CloseHandle(hThread);
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      return false;
+    }
+
+    BYTE code[128] = {};
+    SIZE_T codeLen = 0;
+    const uint64_t remotePath = (uint64_t)(uintptr_t)remoteMem;
+    const uint64_t loadLib = (uint64_t)(uintptr_t)loadLibW;
+
+#if ENABLED(RDOC_X64)
+    const uint64_t originalRip = (uint64_t)original.Rip;
+    const uint64_t originalRsp = (uint64_t)original.Rsp;
+    const BYTE stub[] = {
+        0x9C,                                            // pushfq
+        0x50,                                            // push rax
+        0x51,                                            // push rcx
+        0x52,                                            // push rdx
+        0x41, 0x50,                                      // push r8
+        0x41, 0x51,                                      // push r9
+        0x41, 0x52,                                      // push r10
+        0x41, 0x53,                                      // push r11
+        0x48, 0x83, 0xEC, 0x28,                          // sub rsp, 0x28 (shadow + align)
+        0x48, 0xB9, 0, 0, 0, 0, 0, 0, 0, 0,              // mov rcx, <remotePath>
+        0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,              // mov rax, <LoadLibraryW>
+        0xFF, 0xD0,                                      // call rax
+        0x48, 0x83, 0xC4, 0x28,                          // add rsp, 0x28
+        0x41, 0x5B,                                      // pop r11
+        0x41, 0x5A,                                      // pop r10
+        0x41, 0x59,                                      // pop r9
+        0x41, 0x58,                                      // pop r8
+        0x5A,                                            // pop rdx
+        0x59,                                            // pop rcx
+        0x58,                                            // pop rax
+        0x9D,                                            // popfq
+        0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,              // mov rax, <originalRip>
+        0xFF, 0xE0                                       // jmp rax
+    };
+    memcpy(code, stub, sizeof(stub));
+    memcpy(code + 18, &remotePath, sizeof(uint64_t));
+    memcpy(code + 28, &loadLib, sizeof(uint64_t));
+    memcpy(code + 56, &originalRip, sizeof(uint64_t));
+    codeLen = sizeof(stub);
+#else
+    const uint32_t originalEip = (uint32_t)original.Eip;
+    const BYTE stub[] = {
+        0x60,                                            // pushad
+        0x68, 0, 0, 0, 0,                                // push <remotePath>
+        0xB8, 0, 0, 0, 0,                                // mov eax, <LoadLibraryW>
+        0xFF, 0xD0,                                      // call eax
+        0x61,                                            // popad
+        0x68, 0, 0, 0, 0,                                // push <originalEip>
+        0xC3                                             // ret
+    };
+    memcpy(code, stub, sizeof(stub));
+    memcpy(code + 2, &remotePath, sizeof(uint32_t));
+    memcpy(code + 7, &loadLib, sizeof(uint32_t));
+    memcpy(code + 15, &originalEip, sizeof(uint32_t));
+    codeLen = sizeof(stub);
+#endif
+
+    if(!WriteProcessMemory(hProcess, remoteCode, code, codeLen, NULL))
+    {
+      outLastError = GetLastError();
+      ResumeThread(hThread);
+      BreadStatusStage(injectStatus, BreadStage_Failed,
+                       "thread hijack: writing stub failed", outLastError);
+      if(ownThread)
+        CloseHandle(hThread);
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      VirtualFreeEx(hProcess, remoteCode, 0, MEM_RELEASE);
+      return false;
+    }
+
+    CONTEXT hijacked = original;
+#if ENABLED(RDOC_X64)
+    hijacked.Rip = (DWORD64)(uintptr_t)remoteCode;
+    // Preserve the original stack so the stub's epilogue lands on the untouched frame.
+    hijacked.Rsp = (DWORD64)originalRsp;
+#else
+    hijacked.Eip = (DWORD)(uintptr_t)remoteCode;
+#endif
+
+    if(!SetThreadContext(hThread, &hijacked))
+    {
+      outLastError = GetLastError();
+      ResumeThread(hThread);
+      BreadStatusStage(injectStatus, BreadStage_Failed,
+                       "thread hijack: SetThreadContext failed", outLastError);
+      if(ownThread)
+        CloseHandle(hThread);
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      VirtualFreeEx(hProcess, remoteCode, 0, MEM_RELEASE);
+      return false;
+    }
+
+    ResumeThread(hThread);
+    // For a CREATE_SUSPENDED launch the process-wide suspend count is still one: the stub only
+    // runs after the launch path's own resume. Keep the hijack self-contained by consuming it here.
+    if(hPrimaryThread != NULL)
+      ResumeThread(hThread);
+
+    wchar_t moduleName[MAX_PATH] = {0};
+    const wchar_t *base = wcsrchr(dllPath, L'\\');
+    wcscpy_s(moduleName, base ? base + 1 : dllPath);
+
+    bool loaded = false;
+    for(int attempt = 0; attempt < 200; attempt++)
+    {
+      if(FindRemoteDLL(pid, StringFormat::Wide2UTF8(moduleName)) != 0)
       {
-        RDCERR("Couldn't create remote thread for LoadLibraryW: %u", GetLastError());
+        loaded = true;
+        break;
+      }
+      if(WaitForSingleObject(hProcess, 0) == WAIT_OBJECT_0)
+        break;
+      Sleep(50);
+    }
+
+    if(!loaded)
+    {
+      outLastError = ERROR_TIMEOUT;
+      // Restore the exact pre-hijack context when the module never reported. If the target is
+      // already gone the calls fail harmlessly.
+      if(SuspendThread(hThread) != (DWORD)-1)
+      {
+        SetThreadContext(hThread, &original);
+        ResumeThread(hThread);
+        if(hPrimaryThread != NULL)
+          ResumeThread(hThread);
+      }
+      BreadStatusStage(injectStatus, BreadStage_Failed,
+                       "thread hijack: module did not load (stub may be blocked in DllMain)",
+                       outLastError);
+      if(ownThread)
+        CloseHandle(hThread);
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      VirtualFreeEx(hProcess, remoteCode, 0, MEM_RELEASE);
+      return false;
+    }
+
+    BreadStatusStage(injectStatus, BreadStage_RemoteCallReturned, "thread hijack: module loaded");
+    if(ownThread)
+      CloseHandle(hThread);
+    // Keep the argument page alive: the hijacked thread may still be inside LoadLibraryW/DllMain.
+    // Deliberately keep the stub page mapped: the hijacked thread may still be unwinding it.
+    return true;
+  }
+
+  if(normalized == "queue_user_apc" || normalized == "early_bird_apc")
+  {
+    typedef LONG(NTAPI * pNtQueueApcThread)(HANDLE ThreadHandle, PVOID ApcRoutine,
+                                            PVOID ApcArgument1, PVOID ApcArgument2,
+                                            PVOID ApcArgument3);
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    pNtQueueApcThread ntQueueApc =
+        (normalized == "early_bird_apc" && ntdll)
+            ? (pNtQueueApcThread)GetProcAddress(ntdll, "NtQueueApcThread")
+            : NULL;
+
+    outMethodUsed = normalized;
+    bool queued = false;
+    if(hPrimaryThread != NULL)
+    {
+      if(ntQueueApc != NULL)
+      {
+        LONG status = ntQueueApc(hPrimaryThread, (PVOID)loadLibW, remoteMem, NULL, NULL);
+        if(status == 0)
+        {
+          queued = true;
+        }
+        else
+        {
+          RDCWARN("NtQueueApcThread on primary thread returned NTSTATUS 0x%08x; falling back to "
+                  "QueueUserAPC",
+                  (unsigned int)status);
+        }
+      }
+      if(!queued && QueueUserAPC((PAPCFUNC)loadLibW, hPrimaryThread, (ULONG_PTR)remoteMem) != 0)
+      {
+        queued = true;
+      }
+      else if(!queued)
+      {
+        outLastError = GetLastError();
+        RDCERR("QueueUserAPC on primary thread failed: %u", outLastError);
       }
     }
     else
     {
-      RDCERR("Couldn't write remote memory %p with dllPath '%ls': %u", remoteMem, dllPath,
-             GetLastError());
+      HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+      if(snap != INVALID_HANDLE_VALUE)
+      {
+        THREADENTRY32 te = {};
+        te.dwSize = sizeof(te);
+        if(Thread32First(snap, &te))
+        {
+          do
+          {
+            if(te.th32OwnerProcessID == pid)
+            {
+              HANDLE th = OpenThread(THREAD_SET_CONTEXT, FALSE, te.th32ThreadID);
+              if(th)
+              {
+                if(ntQueueApc != NULL &&
+                   ntQueueApc(th, (PVOID)loadLibW, remoteMem, NULL, NULL) == 0)
+                  queued = true;
+                else if(QueueUserAPC((PAPCFUNC)loadLibW, th, (ULONG_PTR)remoteMem) != 0)
+                  queued = true;
+                CloseHandle(th);
+              }
+            }
+          } while(Thread32Next(snap, &te));
+        }
+        CloseHandle(snap);
+      }
+      if(!queued)
+        outLastError = GetLastError();
     }
 
-    VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+    if(!queued)
+    {
+      BreadStatusStage(injectStatus, BreadStage_Failed, "APC queue failed", outLastError);
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      return false;
+    }
+
+    BreadStatusStage(injectStatus, BreadStage_RemoteCallQueued, "APC queued");
+    if(outDeferredRemoteMem)
+      *outDeferredRemoteMem = remoteMem;
+    return true;
   }
-  else
+
+  if(normalized == "rtl_create_user_thread")
   {
-    RDCERR("Couldn't allocate remote memory for DLL '%ls': %u", libName.c_str(), GetLastError());
+    typedef LONG(NTAPI * pRtlCreateUserThread)(
+        HANDLE ProcessHandle, PSECURITY_DESCRIPTOR SecurityDescriptor, BOOLEAN CreateSuspended,
+        ULONG StackZeroBits, SIZE_T StackReserved, SIZE_T StackCommit, PVOID StartAddress,
+        PVOID StartParameter, PHANDLE ThreadHandle, PVOID ClientId);
+
+    outMethodUsed = "rtl_create_user_thread";
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    pRtlCreateUserThread rtlCreate =
+        ntdll ? (pRtlCreateUserThread)GetProcAddress(ntdll, "RtlCreateUserThread") : NULL;
+    if(rtlCreate == NULL)
+    {
+      outLastError = ERROR_PROC_NOT_FOUND;
+      RDCERR("RtlCreateUserThread unavailable in ntdll.dll");
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      return false;
+    }
+
+    HANDLE hThread = NULL;
+    LONG status = rtlCreate(hProcess, NULL, FALSE, 0, 1024 * 1024U, 0, (PVOID)loadLibW, remoteMem,
+                            &hThread, NULL);
+    if(status == 0 && hThread != NULL)
+    {
+      BreadStatusStage(injectStatus, BreadStage_RemoteCallQueued, "RtlCreateUserThread created");
+      WaitForSingleObject(hThread, 15000);
+      CloseHandle(hThread);
+      BreadStatusStage(injectStatus, BreadStage_RemoteCallReturned, "RtlCreateUserThread returned");
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      return true;
+    }
+    else
+    {
+      outLastError = (DWORD)status;
+      RDCERR("RtlCreateUserThread failed with NTSTATUS 0x%08x", (unsigned int)status);
+      BreadStatusStage(injectStatus, BreadStage_Failed, "RtlCreateUserThread failed", outLastError);
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      return false;
+    }
   }
+
+  if(normalized == "nt_create_thread_ex")
+  {
+    outMethodUsed = "nt_create_thread_ex";
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    pNtCreateThreadEx ntCreate =
+        ntdll ? (pNtCreateThreadEx)GetProcAddress(ntdll, "NtCreateThreadEx") : NULL;
+    if(ntCreate == NULL)
+    {
+      outLastError = ERROR_PROC_NOT_FOUND;
+      RDCERR("NtCreateThreadEx unavailable in ntdll.dll");
+      BreadStatusStage(injectStatus, BreadStage_Failed, "NtCreateThreadEx unresolved", outLastError);
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      return false;
+    }
+
+    HANDLE hThread = NULL;
+    LONG ntstatus = ntCreate(&hThread, THREAD_ALL_ACCESS, NULL, hProcess, loadLibW, remoteMem, 0, 0,
+                             1024 * 1024U, 0, NULL);
+    if(ntstatus == 0 && hThread != NULL)
+    {
+      BreadStatusStage(injectStatus, BreadStage_RemoteCallQueued, "NtCreateThreadEx created");
+      WaitForSingleObject(hThread, 15000);
+      CloseHandle(hThread);
+      BreadStatusStage(injectStatus, BreadStage_RemoteCallReturned, "NtCreateThreadEx returned");
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      return true;
+    }
+    else
+    {
+      outLastError = (DWORD)ntstatus;
+      RDCERR("NtCreateThreadEx failed with NTSTATUS 0x%08x", (unsigned int)ntstatus);
+      BreadStatusStage(injectStatus, BreadStage_Failed, "NtCreateThreadEx failed", outLastError);
+      VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+      return false;
+    }
+  }
+
+  outMethodUsed = "create_remote_thread";
+  HANDLE hThread = CreateRemoteThread(hProcess, NULL, 1024 * 1024U, loadLibW, remoteMem, 0, NULL);
+  if(hThread)
+  {
+    BreadStatusStage(injectStatus, BreadStage_RemoteCallQueued, "CreateRemoteThread created");
+    WaitForSingleObject(hThread, 15000);
+    CloseHandle(hThread);
+    BreadStatusStage(injectStatus, BreadStage_RemoteCallReturned, "CreateRemoteThread returned");
+    VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+    return true;
+  }
+
+  outLastError = GetLastError();
+  RDCERR("Couldn't create remote thread for LoadLibraryW: %u", outLastError);
+  BreadStatusStage(injectStatus, BreadStage_Failed, "CreateRemoteThread failed", outLastError);
+  VirtualFreeEx(hProcess, remoteMem, 0, MEM_RELEASE);
+  return false;
+}
+
+void InjectDLL(HANDLE hProcess, rdcwstr libName)
+{
+  DWORD err = 0;
+  rdcstr used;
+  InjectDLLWithMethod(hProcess, GetProcessId(hProcess), NULL, libName, "create_remote_thread", err,
+                      used, NULL);
 }
 
 uintptr_t FindRemoteDLL(DWORD pid, rdcstr libName)
@@ -454,7 +992,8 @@ void InjectFunctionCall(HANDLE hProcess, const wchar_t* dllPath, uintptr_t rende
 static PROCESS_INFORMATION RunProcess(const rdcstr &app, const rdcstr &workingDir,
                                       const rdcstr &cmdLine,
                                       const rdcarray<EnvironmentModification> &env, bool internal,
-                                      HANDLE *phChildStdOutput_Rd, HANDLE *phChildStdError_Rd)
+                                      HANDLE *phChildStdOutput_Rd, HANDLE *phChildStdError_Rd,
+                                      DWORD *outLaunchErr = NULL)
 {
   PROCESS_INFORMATION pi;
   STARTUPINFO si;
@@ -569,6 +1108,8 @@ static PROCESS_INFORMATION RunProcess(const rdcstr &app, const rdcstr &workingDi
       envString.empty() ? NULL : (void *)envString.data(), workdir.c_str(), &si, &pi);
 
   DWORD err = GetLastError();
+  if(outLaunchErr)
+    *outLaunchErr = retValue ? 0 : err;
 
   if(phChildStdOutput_Rd)
   {
@@ -590,17 +1131,50 @@ static PROCESS_INFORMATION RunProcess(const rdcstr &app, const rdcstr &workingDi
   return pi;
 }
 
-rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
-                                                       const rdcarray<EnvironmentModification> &env,
-                                                       const rdcstr &capturefile,
-                                                       const CaptureOptions &opts, bool waitForExit)
+static bool FileExistsOnDisk(const rdcstr &path)
 {
+  if(path.empty())
+    return false;
+  DWORD attrs = GetFileAttributesW(StringFormat::UTF82Wide(path).c_str());
+  return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+static rdcpair<RDResult, uint32_t> InjectIntoProcessInternal(
+    uint32_t pid, HANDLE hPrimaryThread, const rdcarray<EnvironmentModification> &env,
+    const rdcstr &capturefile, const CaptureOptions &opts, bool waitForExit, bool *resumedThread)
+{
+  if(resumedThread)
+    *resumedThread = false;
+
+  EnableDebugPrivilegeOnce();
+
   rdcwstr wcapturefile = StringFormat::UTF82Wide(capturefile);
+
+  // Progress channel is created before OpenProcess so an access-denied attempt still leaves a
+  // readable explanation for the MCP host instead of an opaque retry loop.
+  BreadStatusData *injectStatus = BreadStatusCreate(pid, NULL);
+  BreadStatusStage(injectStatus, BreadStage_InjectorStart, "opening target process");
 
   HANDLE hProcess =
       OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
                       PROCESS_VM_WRITE | PROCESS_VM_READ | SYNCHRONIZE,
                   FALSE, pid);
+
+  if(hProcess == NULL)
+  {
+    DWORD err = GetLastError();
+    BreadStatusStage(injectStatus, BreadStage_Failed, "OpenProcess failed", err);
+    RDResult result;
+    SET_ERROR_RESULT(
+        result, ResultCode::InjectionFailed,
+        "OpenProcess(pid=%u) failed (Win32 error %lu). %s", pid, (unsigned long)err,
+        err == ERROR_ACCESS_DENIED
+            ? "Access denied - target may be running as Administrator or protected."
+            : "Target process may have already exited or is inaccessible.");
+    return {result, 0};
+  }
+
+  BreadStatusStage(injectStatus, BreadStage_ProcessOpened, "target process opened");
 
   if(opts.delayForDebugger > 0)
   {
@@ -626,7 +1200,7 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
       RDCDEBUG("Timed out waiting for debugger, gave up after %u s", opts.delayForDebugger);
   }
 
-  RDCLOG("Injecting renderdoc into process %lu", pid);
+  RDCLOG("Injecting capture module into process %lu", pid);
 
   wchar_t renderdocPath[MAX_PATH] = {0};
   rdcstr customDLL = Inject_CustomDLLPath();
@@ -638,11 +1212,23 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
   }
   else
   {
-    GetModuleFileNameW(GetModuleHandleA(STRINGIZE(RDOC_BASE_NAME) ".dll"), &renderdocPath[0],
-                                        MAX_PATH - 1);
-    size_t dirLen = wcslen(renderdocPath) - wcslen(TEXT(STRINGIZE(RDOC_BASE_NAME) ".dll"));
-    renderdocPath[dirLen] = L'\0';
-    wcscat(renderdocPath, TEXT(REMOTE_DLL_NAME));
+    // Resolve beside the running injector executable. This is valid for BreadLaunch.exe,
+    // qrenderdoc/BreadUltra and every relocated package layout, and does not depend on the
+    // injector itself exporting the capture module's base name.
+    GetModuleFileNameW(NULL, &renderdocPath[0], MAX_PATH - 1);
+    wchar_t *lastSlash = wcsrchr(renderdocPath, L'\\');
+    if(lastSlash)
+      lastSlash[1] = 0;
+    else
+      renderdocPath[0] = 0;
+    wcscat_s(renderdocPath, MAX_PATH, TEXT(REMOTE_DLL_NAME));
+  }
+
+  if(injectStatus)
+  {
+    char moduleName[64] = {0};
+    WideCharToMultiByte(CP_UTF8, 0, renderdocPath, -1, moduleName, sizeof(moduleName) - 1, NULL, NULL);
+    BreadStatusSetText(injectStatus->moduleName, sizeof(injectStatus->moduleName), moduleName);
   }
 
   wchar_t renderdocPathLower[MAX_PATH] = {0};
@@ -743,8 +1329,8 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
       CloseHandle(hProcess);
       RDResult result;
       SET_ERROR_RESULT(result, ResultCode::IncompatibleProcess,
-                       "Can't capture 64-bit program with 32-bit build of RenderDoc. Please run a "
-                       "64-bit build of RenderDoc");
+                       "Can't capture 64-bit program with 32-bit build of BreadUltra. Please run a "
+                       "64-bit build of BreadUltra");
       return {result, 0};
     }
   }
@@ -767,7 +1353,7 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
 
       renderdocPath[idx] = 0;
 
-      wcscat_s(renderdocPath, L"\\Win32\\Development\\render_soco_doccmd.exe");
+      wcscat_s(renderdocPath, L"\\Win32\\Development\\BreadLaunch.exe");
     }
 
     if(!devLocation)
@@ -780,7 +1366,7 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
 
         renderdocPath[idx] = 0;
 
-        wcscat_s(renderdocPath, L"\\Win32\\Release\\render_soco_doccmd.exe");
+        wcscat_s(renderdocPath, L"\\Win32\\Release\\BreadLaunch.exe");
       }
     }
 
@@ -795,7 +1381,7 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
         *slash = 0;
 
       // append path
-      wcscat_s(renderdocPath, L"\\x86\\render_soco_doccmd.exe");
+      wcscat_s(renderdocPath, L"\\x86\\BreadLaunch.exe");
     }
 #else
     // if it looks like we're in the development environment, look for the alternate bitness in the
@@ -807,7 +1393,7 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
 
       renderdocPath[idx] = 0;
 
-      wcscat_s(renderdocPath, L"\\x64\\Development\\render_soco_doccmd.exe");
+      wcscat_s(renderdocPath, L"\\x64\\Development\\BreadLaunch.exe");
     }
 
     if(!devLocation)
@@ -820,13 +1406,13 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
 
         renderdocPath[idx] = 0;
 
-        wcscat_s(renderdocPath, L"\\x64\\Release\\render_soco_doccmd.exe");
+        wcscat_s(renderdocPath, L"\\x64\\Release\\BreadLaunch.exe");
       }
     }
 
     if(!devLocation)
     {
-      // look upwards on 32-bit to find the parent renderdoccmd.
+      // look upwards on 32-bit to find the parent BreadLaunch.
       wchar_t *slash = wcsrchr(renderdocPath, L'\\');
 
       // remove the filename
@@ -840,7 +1426,7 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
         *slash = 0;
 
       // append path
-      wcscat_s(renderdocPath, L"\\render_soco_doccmd.exe");
+      wcscat_s(renderdocPath, L"\\BreadLaunch.exe");
     }
 #endif
 
@@ -959,12 +1545,12 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
       RDResult result;
 #if RENDERDOC_OFFICIAL_BUILD
       SET_ERROR_RESULT(result, ResultCode::InternalError,
-                       "Can't run 32-bit renderdoccmd to capture 32-bit program.");
+                       "Can't run 32-bit BreadLaunch to capture 32-bit program.");
 #else
       SET_ERROR_RESULT(
           result, ResultCode::InternalError,
-          "Can't run 32-bit renderdoccmd to capture 32-bit program."
-          "If this is a locally built RenderDoc you must build both 32-bit and 64-bit versions.");
+          "Can't run 32-bit BreadLaunch to capture 32-bit program. "
+          "If this is a locally built BreadUltra you must build both 32-bit and 64-bit versions.");
 #endif
       CloseHandle(hProcess);
       return {result, 0};
@@ -996,21 +1582,119 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
       ResultCode code = (ResultCode)exitCode;
 
       RDResult result;
-      SET_ERROR_RESULT(result, code, "32-bit renderdoccmd returned '%s'", ToStr(code).c_str());
+      SET_ERROR_RESULT(result, code, "32-bit BreadLaunch returned '%s'", ToStr(code).c_str());
       return {code, 0};
     }
 
     return {ResultCode::Succeeded, (uint32_t)exitCode};
   }
 
-  InjectDLL(hProcess, renderdocPath);
+  rdcstr debugLogfile = RDCGETLOGFILE();
+  ScopedInjectInitMapping initMapping;
+  initMapping.Create(pid, capturefile, debugLogfile, opts, env);
+
+  DWORD injectWin32Err = 0;
+  rdcstr methodUsed;
+  void *deferredRemoteMem = NULL;
+  rdcstr configuredMethod = Inject_Method();
+  // Allow an explicit per-launch override without writing the persistent configuration. This is
+  // what the MCP host and external test harnesses use to exercise one primitive deterministically.
+  const char *methodOverride = getenv("BREAD_INJECT_METHOD");
+  if(methodOverride && methodOverride[0])
+  {
+    configuredMethod = methodOverride;
+    RDCLOG("Injection method overridden by BREAD_INJECT_METHOD=%s", methodOverride);
+  }
+  bool randomizedModule = false;
+  if(configuredMethod == "random_module")
+  {
+    // Module-stomping-lite: load an identically-built capture module from a one-off file name so
+    // module-name based detection never sees BreadCapture.dll. The executable image is unchanged.
+    configuredMethod = "thread_hijack";
+    randomizedModule = true;
+    wchar_t tempDir[MAX_PATH] = {0};
+    if(GetTempPathW(MAX_PATH, tempDir) != 0)
+    {
+      wchar_t copyPath[MAX_PATH] = {0};
+      _snwprintf_s(copyPath, MAX_PATH, _TRUNCATE, L"%sbx_%08lx_%04x.dll", tempDir,
+                   (unsigned long)GetCurrentProcessId(), (unsigned int)(GetTickCount64() & 0xFFFF));
+      if(CopyFileW(renderdocPath, copyPath, FALSE))
+      {
+        wcscpy_s(renderdocPath, MAX_PATH, copyPath);
+        if(injectStatus)
+        {
+          char randomizedName[64] = {0};
+          WideCharToMultiByte(CP_UTF8, 0, renderdocPath, -1, randomizedName,
+                              sizeof(randomizedName) - 1, NULL, NULL);
+          BreadStatusSetText(injectStatus->moduleName, sizeof(injectStatus->moduleName),
+                             randomizedName);
+        }
+        BreadStatusStage(injectStatus, BreadStage_InjectorStart,
+                         "randomised module copy prepared");
+      }
+      else
+      {
+        BreadStatusStage(injectStatus, BreadStage_Failed,
+                         "randomised module copy failed; using canonical module name",
+                         GetLastError());
+        randomizedModule = false;
+      }
+    }
+  }
+
+  bool injectCalled =
+      InjectDLLWithMethod(hProcess, pid, hPrimaryThread, renderdocPath, configuredMethod,
+                          injectWin32Err, methodUsed, &deferredRemoteMem, injectStatus);
+
+  if(injectStatus)
+  {
+    BreadStatusSetText(injectStatus->methodName, sizeof(injectStatus->methodName),
+                       methodUsed.c_str());
+    injectStatus->method = (uint32_t)BreadMethod_Unknown;
+    if(methodUsed == "create_remote_thread")
+      injectStatus->method = BreadMethod_CreateRemoteThread;
+    else if(methodUsed == "nt_create_thread_ex")
+      injectStatus->method = BreadMethod_NtCreateThreadEx;
+    else if(methodUsed == "rtl_create_user_thread")
+      injectStatus->method = BreadMethod_RtlCreateUserThread;
+    else if(methodUsed == "queue_user_apc")
+      injectStatus->method = BreadMethod_QueueUserApc;
+    else if(methodUsed == "early_bird_apc")
+      injectStatus->method = BreadMethod_EarlyBirdApc;
+    else if(methodUsed == "thread_hijack")
+      injectStatus->method = BreadMethod_ThreadHijack;
+    else if(methodUsed == "manual_map")
+      injectStatus->method = BreadMethod_ManualMap;
+  }
+
+  if(injectCalled && (methodUsed == "queue_user_apc" || methodUsed == "early_bird_apc"))
+  {
+    if(hPrimaryThread != NULL)
+    {
+      ResumeThread(hPrimaryThread);
+      if(resumedThread)
+        *resumedThread = true;
+    }
+
+    const uint32_t maxWaitMs = hPrimaryThread != NULL ? 6000u : 3000u;
+    for(uint32_t waited = 0; waited < maxWaitMs; waited += 25u)
+    {
+      if(initMapping.data && InterlockedCompareExchange(&initMapping.data->ready, 0, 0) != 0)
+        break;
+      if(WaitForSingleObject(hProcess, 0) == WAIT_OBJECT_0)
+        break;
+      Sleep(25);
+    }
+
+    if(deferredRemoteMem)
+      VirtualFreeEx(hProcess, deferredRemoteMem, 0, MEM_RELEASE);
+  }
 
   bool isCustomDLL = !customDLL.empty();
 
-  const char *rdoc_dll = STRINGIZE(RDOC_BASE_NAME);
-
-  // For custom DLLs, search for the custom DLL name; for default, search for REMOTE_DLL_NAME
-  const char *searchDllName = REMOTE_DLL_NAME;
+  // For custom DLLs, search for the custom DLL name; otherwise use the canonical capture module
+  // name unless a randomized copy was actually loaded.
+  rdcstr searchDllName = REMOTE_DLL_NAME;
   if(isCustomDLL)
   {
     // Extract filename from full path
@@ -1020,84 +1704,113 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
       lastSlash = lastFwdSlash;
     searchDllName = lastSlash ? lastSlash + 1 : customDLL.c_str();
   }
-
-  uintptr_t loc = FindRemoteDLL(pid, searchDllName);
+  else if(randomizedModule)
+  {
+    const wchar_t *slash = wcsrchr(renderdocPath, L'\\');
+    searchDllName = StringFormat::Wide2UTF8(slash ? slash + 1 : renderdocPath);
+  }
 
   rdcpair<RDResult, uint32_t> result = {ResultCode::Succeeded, 0};
 
-  if(loc == 0)
+  // Fast path: BreadCapture.dll already initialized via shared memory handoff!
+  if(initMapping.data && InterlockedCompareExchange(&initMapping.data->ready, 0, 0) != 0)
   {
-    if(isCustomDLL)
-    {
-      // Custom DLL injection failed
-      SET_ERROR_RESULT(
-          result.first, ResultCode::InjectionFailed,
-          "Failed to inject custom DLL '%s' into process.",
-          customDLL.c_str());
-    }
-    else
+    BreadStatusStage(injectStatus, BreadStage_TargetControlReady, "handoff completed by module");
+    result.second = (uint32_t)InterlockedCompareExchange(&initMapping.data->targetIdent, 0, 0);
+    if(result.second == 0)
     {
       SET_ERROR_RESULT(
           result.first, ResultCode::InjectionFailed,
-          "Failed to inject %s.dll into process. Check that the process did not crash or exit "
-          "early in initialisation, e.g. if the working directory is incorrectly set.",
-          rdoc_dll);
+          "Injected '%s' via %s, but target control socket could not be opened (all target "
+          "control ports may be occupied).",
+          searchDllName.c_str(), methodUsed.c_str());
     }
-  }
-  else if(isCustomDLL && GetFunctionRVA(renderdocPath, "INTERNAL_GetTargetControlIdent", true) == 0)
-  {
-    // Arbitrary injection DLLs have no target-control protocol. Capture runtimes and bootstrap
-    // adapters that export it still need their options, capture path and connection ident.
-    std::cout << "Custom DLL injected successfully: " << customDLL.c_str() << std::endl;
   }
   else
   {
-    // safe to cast away the const as we know these functions don't modify the parameters
+    uintptr_t loc = FindRemoteDLL(pid, searchDllName);
 
-    if(!capturefile.empty())
-      InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_SetCaptureFile",
-                         (void *)capturefile.c_str(),
-                         capturefile.size() + 1);
-
-    rdcstr debugLogfile = RDCGETLOGFILE();
-
-    InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_SetDebugLogFile", (void *)debugLogfile.c_str(),
-                       debugLogfile.size() + 1);
-
-    InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_SetCaptureOptions",
-                       (CaptureOptions *)&opts,
-                       sizeof(CaptureOptions));
-
-    InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_GetTargetControlIdent",
-                       &result.second,
-                       sizeof(result.second));
-
-    if(!env.empty())
+    if(loc == 0)
     {
-      for(const EnvironmentModification &e : env)
+      DWORD exitCode = STILL_ACTIVE;
+      GetExitCodeProcess(hProcess, &exitCode);
+      BreadStatusStage(injectStatus, BreadStage_Failed,
+                       exitCode != STILL_ACTIVE ? "target exited before module load"
+                                                : "module not present after remote call",
+                       injectWin32Err);
+      if(exitCode != STILL_ACTIVE)
       {
-        rdcstr name = e.name.trimmed();
-        rdcstr value = e.value;
-        EnvMod mod = e.mod;
-        EnvSep sep = e.sep;
-
-        if(name == "")
-          break;
-
-        InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_EnvModName",
-                           (void *)name.c_str(),
-                           name.size() + 1);
-        InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_EnvModValue",
-                           (void *)value.c_str(),
-                           value.size() + 1);
-        InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_EnvSep", &sep, sizeof(sep));
-        InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_EnvMod", &mod, sizeof(mod));
+        SET_ERROR_RESULT(
+            result.first, ResultCode::InjectionFailed,
+            "Failed to inject '%s' via %s (Win32 error %lu): target process PID %u exited early "
+            "(exitCode=0x%08x). It may be a launcher stub, require a specific working directory, "
+            "or need child-process/global hooking.",
+            searchDllName.c_str(), methodUsed.c_str(), (unsigned long)injectWin32Err, pid,
+            (unsigned int)exitCode);
       }
+      else if(isCustomDLL)
+      {
+        SET_ERROR_RESULT(
+            result.first, ResultCode::InjectionFailed,
+            "Failed to inject custom DLL '%s' via %s into PID %u (Win32 error %lu).",
+            customDLL.c_str(), methodUsed.c_str(), pid, (unsigned long)injectWin32Err);
+      }
+      else
+      {
+        SET_ERROR_RESULT(
+            result.first, ResultCode::InjectionFailed,
+            "Failed to inject %s via %s into PID %u (Win32 error %lu). Check permissions, "
+            "anti-injection protections, or try another injection strategy.",
+            REMOTE_DLL_NAME, methodUsed.c_str(), pid, (unsigned long)injectWin32Err);
+      }
+    }
+    else if(isCustomDLL && GetFunctionRVA(renderdocPath, "INTERNAL_GetTargetControlIdent", true) == 0)
+    {
+      BreadStatusStage(injectStatus, BreadStage_ModulePresent, "custom module mapped");
+      // Arbitrary injection DLLs have no target-control protocol. Capture runtimes and bootstrap
+      // adapters that export it still need their options, capture path and connection ident.
+      std::cout << "Custom DLL injected successfully: " << customDLL.c_str() << std::endl;
+    }
+    else
+    {
+      // Fallback path (e.g. custom capture DLL without RdcInjectInit shared-memory support).
+      if(!capturefile.empty())
+        InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_SetCaptureFile",
+                           (void *)capturefile.c_str(), capturefile.size() + 1);
 
-      // parameter is unused
-      void *dummy = NULL;
-      InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_ApplyEnvMods", &dummy,
-                         sizeof(dummy));
+      InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_SetDebugLogFile",
+                         (void *)debugLogfile.c_str(), debugLogfile.size() + 1);
+
+      InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_SetCaptureOptions",
+                         (CaptureOptions *)&opts, sizeof(CaptureOptions));
+
+      InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_GetTargetControlIdent",
+                         &result.second, sizeof(result.second));
+
+      if(!env.empty())
+      {
+        for(const EnvironmentModification &e : env)
+        {
+          rdcstr name = e.name.trimmed();
+          rdcstr value = e.value;
+          EnvMod mod = e.mod;
+          EnvSep sep = e.sep;
+
+          if(name == "")
+            break;
+
+          InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_EnvModName",
+                             (void *)name.c_str(), name.size() + 1);
+          InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_EnvModValue",
+                             (void *)value.c_str(), value.size() + 1);
+          InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_EnvSep", &sep, sizeof(sep));
+          InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_EnvMod", &mod, sizeof(mod));
+        }
+
+        void *dummy = NULL;
+        InjectFunctionCall(hProcess, renderdocPath, loc, "INTERNAL_ApplyEnvMods", &dummy,
+                           sizeof(dummy));
+      }
     }
   }
 
@@ -1107,6 +1820,14 @@ rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
   CloseHandle(hProcess);
 
   return result;
+}
+
+rdcpair<RDResult, uint32_t> Process::InjectIntoProcess(uint32_t pid,
+                                                       const rdcarray<EnvironmentModification> &env,
+                                                       const rdcstr &capturefile,
+                                                       const CaptureOptions &opts, bool waitForExit)
+{
+  return InjectIntoProcessInternal(pid, NULL, env, capturefile, opts, waitForExit, NULL);
 }
 
 uint32_t Process::LaunchProcess(const rdcstr &app, const rdcstr &workingDir, const rdcstr &cmdLine,
@@ -1218,26 +1939,42 @@ rdcpair<RDResult, uint32_t> Process::LaunchAndInjectIntoProcess(
     RDResult result;
     SET_ERROR_RESULT(
         result, ResultCode::InjectionFailed,
-        "For safety reasons RenderDoc does not support capturing executables with a "
+        "For safety reasons BreadUltra does not support capturing executables with a "
         "reserved system filename such as '%s'. Please rename your executable to capture.",
         get_basename(app).c_str());
     return {result, 0};
   }
 
-  PROCESS_INFORMATION pi = RunProcess(app, workingDir, cmdLine, env, false, NULL, NULL);
+  DWORD launchErr = 0;
+  PROCESS_INFORMATION pi =
+      RunProcess(app, workingDir, cmdLine, env, false, NULL, NULL, &launchErr);
 
   if(pi.dwProcessId == 0)
   {
     RDResult result;
-    SET_ERROR_RESULT(result, ResultCode::InjectionFailed, "Failed to launch process.");
+    SET_ERROR_RESULT(
+        result, ResultCode::InjectionFailed,
+        "Failed to launch process '%s' (Win32 error %lu). %s", app.c_str(),
+        (unsigned long)launchErr,
+        launchErr == ERROR_ELEVATION_REQUIRED
+            ? "Target executable requires Administrator elevation (ERROR_ELEVATION_REQUIRED). "
+              "Run BreadUltra as Administrator or use global hook / launcher workflow."
+            : (launchErr == ERROR_FILE_NOT_FOUND || launchErr == ERROR_PATH_NOT_FOUND
+                   ? "Executable or working directory path was not found."
+                   : "Check executable path, working directory, and permissions."));
     return {result, 0};
   }
 
-  rdcpair<RDResult, uint32_t> ret = InjectIntoProcess(pi.dwProcessId, {}, capturefile, opts, false);
+  bool resumedThread = false;
+  rdcpair<RDResult, uint32_t> ret =
+      InjectIntoProcessInternal(pi.dwProcessId, pi.hThread, {}, capturefile, opts, false, &resumedThread);
 
   CloseHandle(pi.hProcess);
-  ResumeThread(pi.hThread);
-  ResumeThread(pi.hThread);
+  if(!resumedThread)
+  {
+    ResumeThread(pi.hThread);
+    ResumeThread(pi.hThread);
+  }
 
   if(ret.second == 0 || ret.first != ResultCode::Succeeded)
   {
@@ -1274,6 +2011,8 @@ struct GlobalHookData
     rdcwstr appinitDLLs;
   } dataNative, dataWow32;
 
+  bool usedRegistry = false;
+  bool usedWindowHook = false;
   int32_t finished = 0;
   Threading::ThreadHandle pipeThread = 0;
 };
@@ -1291,7 +2030,7 @@ static RDResult HandleRegError(HKEY keyNative, HKEY keyWow32, LSTATUS ret, const
 
   RETURN_ERROR_RESULT(ResultCode::InjectionFailed,
                       "Error updating registry to enable global hook.\n"
-                      "Check that RenderDoc is correctly running as administrator.");
+                      "Check that BreadUltra is correctly running as administrator.");
 }
 
 #define REG_CHECK(msg)                                    \
@@ -1317,8 +2056,8 @@ RDResult BackupAndChangeRegistry(GlobalHookData &hookdata, const rdcstr &shimpat
   {
     RETURN_ERROR_RESULT(
         ResultCode::FileIOFailed,
-        "RenderDoc is installed on a volume or system that has short paths disabled.\n"
-        "For the global hook, short paths must be enabled where RenderDoc is installed.");
+        "BreadUltra is installed on a volume or system that has short paths disabled.\n"
+        "For the AppInit global hook, short paths must be enabled where BreadUltra is installed.");
   }
 
   if(!shimpathWow32.empty())
@@ -1330,8 +2069,8 @@ RDResult BackupAndChangeRegistry(GlobalHookData &hookdata, const rdcstr &shimpat
     {
       RETURN_ERROR_RESULT(
           ResultCode::FileIOFailed,
-          "RenderDoc is installed on a volume or system that has short paths disabled.\n"
-          "For the global hook, short paths must be enabled where RenderDoc is installed.");
+          "BreadUltra is installed on a volume or system that has short paths disabled.\n"
+          "For the AppInit global hook, short paths must be enabled where BreadUltra is installed.");
     }
   }
 
@@ -1449,7 +2188,7 @@ RDResult BackupAndChangeRegistry(GlobalHookData &hookdata, const rdcstr &shimpat
   // write it to disk but don't fail if we can't, just print it to the log and keep going.
   wchar_t reg_backup[MAX_PATH];
   GetTempPathW(MAX_PATH, reg_backup);
-  wcscat_s(reg_backup, L"RenderDoc_RestoreGlobalHook.reg");
+  wcscat_s(reg_backup, L"Rdc_RestoreGlobalHook.reg");
 
   FILE *f = NULL;
   _wfopen_s(&f, reg_backup, L"w");
@@ -1567,8 +2306,8 @@ RDResult Process::StartGlobalHook(const rdcstr &pathmatch, const rdcstr &capture
 
   renderdocPath = get_dirname(renderdocPath);
 
-  // the native renderdoccmd.exe is always next to the dll. Wow32 will be somewhere else
-  rdcstr cmdpathNative = renderdocPath + "\\render_soco_doccmd.exe";
+  // the native BreadLaunch.exe is always next to the dll. Wow32 will be somewhere else
+  rdcstr cmdpathNative = renderdocPath + "\\BreadLaunch.exe";
   rdcstr cmdpathWow32;
 
   rdcstr shimpathNative = renderdocPath;
@@ -1576,8 +2315,8 @@ RDResult Process::StartGlobalHook(const rdcstr &pathmatch, const rdcstr &capture
 
 #if ENABLED(RDOC_X64)
 
-  // native shim is just renderdocshim64.dll
-  shimpathNative = renderdocPath + "\\render_soco_docshim64.dll";
+  // native shim is BreadShim64.dll
+  shimpathNative = renderdocPath + "\\BreadShim64.dll";
 
   // if it looks like we're in the development environment, look for the alternate bitness in the
   // corresponding folder
@@ -1586,8 +2325,8 @@ RDResult Process::StartGlobalHook(const rdcstr &pathmatch, const rdcstr &capture
   {
     renderdocPath.erase(devLocation, ~0U);
 
-    shimpathWow32 = renderdocPath + "\\Win32\\Development\\render_soco_docshim32.dll";
-    cmdpathWow32 = renderdocPath + "\\Win32\\Development\\render_soco_doccmd.exe";
+    shimpathWow32 = renderdocPath + "\\Win32\\Development\\BreadShim32.dll";
+    cmdpathWow32 = renderdocPath + "\\Win32\\Development\\BreadLaunch.exe";
   }
   else
   {
@@ -1597,32 +2336,78 @@ RDResult Process::StartGlobalHook(const rdcstr &pathmatch, const rdcstr &capture
     {
       renderdocPath.erase(devLocation, ~0U);
 
-      shimpathWow32 = renderdocPath + "\\Win32\\Release\\render_soco_docshim32.dll";
-      cmdpathWow32 = renderdocPath + "\\Win32\\Release\\render_soco_doccmd.exe";
+      shimpathWow32 = renderdocPath + "\\Win32\\Release\\BreadShim32.dll";
+      cmdpathWow32 = renderdocPath + "\\Win32\\Release\\BreadLaunch.exe";
     }
   }
 
   // if we're not in the dev environment, assume it's under a x86\ subfolder
   if(devLocation < 0)
   {
-    shimpathWow32 = renderdocPath + "\\x86\\render_soco_docshim32.dll";
-    cmdpathWow32 = renderdocPath + "\\x86\\render_soco_doccmd.exe";
+    shimpathWow32 = renderdocPath + "\\x86\\BreadShim32.dll";
+    cmdpathWow32 = renderdocPath + "\\x86\\BreadLaunch.exe";
+  }
+
+  // Only enable Wow32 hooking when both 32-bit helper binaries actually exist on disk.
+  if(!FileExistsOnDisk(shimpathWow32) || !FileExistsOnDisk(cmdpathWow32))
+  {
+    shimpathWow32.clear();
+    cmdpathWow32.clear();
   }
 
 #else
 
   // nothing fancy to do here for 32-bit, just point the shim next to our dll.
-  shimpathNative = renderdocPath + "\\render_soco_docshim32.dll";
+  shimpathNative = renderdocPath + "\\BreadShim32.dll";
 
 #endif
 
+  if(!FileExistsOnDisk(cmdpathNative) || !FileExistsOnDisk(shimpathNative))
+  {
+    RETURN_ERROR_RESULT(ResultCode::FileIOFailed,
+                        "Global hook helper binaries missing: expected '%s' and '%s'.",
+                        cmdpathNative.c_str(), shimpathNative.c_str());
+  }
+
   GlobalHookData hookdata;
 
-  // try to backup and change the registry settings to start loading our shim dlls. If that fails,
-  // we bail out immediately
-  RDResult regStatus = BackupAndChangeRegistry(hookdata, shimpathWow32, shimpathNative);
-  if(regStatus != ResultCode::Succeeded)
-    return regStatus;
+  rdcstr hookMode = strlower(Inject_GlobalHookMode());
+  if(hookMode.empty())
+    hookMode = "auto";
+
+  bool useGetMessageHook = false;
+  if(hookMode == "window_hook" || hookMode == "window_hook_getmessage")
+  {
+    hookdata.usedWindowHook = true;
+    hookdata.usedRegistry = false;
+    useGetMessageHook = (hookMode == "window_hook_getmessage");
+  }
+  else if(hookMode == "appinit")
+  {
+    RDResult regStatus = BackupAndChangeRegistry(hookdata, shimpathWow32, shimpathNative);
+    if(regStatus != ResultCode::Succeeded)
+      return regStatus;
+    hookdata.usedRegistry = true;
+    hookdata.usedWindowHook = false;
+  }
+  else
+  {
+    // "auto": try AppInit first for earliest injection, and seamlessly fall back to
+    // SetWindowsHookEx window hook if non-admin or short paths are unavailable.
+    RDResult regStatus = BackupAndChangeRegistry(hookdata, shimpathWow32, shimpathNative);
+    if(regStatus == ResultCode::Succeeded)
+    {
+      hookdata.usedRegistry = true;
+      hookdata.usedWindowHook = false;
+    }
+    else
+    {
+      RDCLOG("AppInit global hook unavailable (%s); falling back to SetWindowsHookEx window hook.",
+             regStatus.message.c_str());
+      hookdata.usedRegistry = false;
+      hookdata.usedWindowHook = true;
+    }
+  }
 
   PROCESS_INFORMATION pi = {0};
   STARTUPINFO si = {0};
@@ -1637,11 +2422,15 @@ RDResult Process::StartGlobalHook(const rdcstr &pathmatch, const rdcstr &capture
   rdcstr optstr = opts.EncodeAsString();
   rdcstr debugLogfile = RDCGETLOGFILE();
   rdcstr customDLL = Inject_CustomDLLPath();
+  const char *windowHookFlag =
+      hookdata.usedWindowHook
+          ? (useGetMessageHook ? " --windowhook --windowhook-getmessage" : " --windowhook")
+          : "";
 
   rdcstr params = StringFormat::Fmt(
-      "\"%s\" globalhook --match \"%s\" --capfile \"%s\" --debuglog \"%s\" --capopts \"%s\" --customdll \"%s\"",
-      cmdpathNative.c_str(), pathmatch.c_str(), capturefile.c_str(), debugLogfile.c_str(),
-      optstr.c_str(), customDLL.c_str());
+      "\"%s\" globalhook%s --match \"%s\" --capfile \"%s\" --debuglog \"%s\" --capopts \"%s\" --customdll \"%s\"",
+      cmdpathNative.c_str(), windowHookFlag, pathmatch.c_str(), capturefile.c_str(),
+      debugLogfile.c_str(), optstr.c_str(), customDLL.c_str());
 
   rdcwstr paramsAlloc = StringFormat::UTF82Wide(params);
 
@@ -1669,8 +2458,9 @@ RDResult Process::StartGlobalHook(const rdcstr &pathmatch, const rdcstr &capture
     if(!res)
     {
       err = GetLastError();
-      RestoreRegistry(hookdata);
-      RETURN_ERROR_RESULT(ResultCode::InternalError, "Could not create 32-bit stdin pipe (err %u)",
+      if(hookdata.usedRegistry)
+        RestoreRegistry(hookdata);
+      RETURN_ERROR_RESULT(ResultCode::InternalError, "Could not create native stdin pipe (err %u)",
                           err);
     }
 
@@ -1680,9 +2470,10 @@ RDResult Process::StartGlobalHook(const rdcstr &pathmatch, const rdcstr &capture
     if(!res)
     {
       err = GetLastError();
-      RestoreRegistry(hookdata);
+      if(hookdata.usedRegistry)
+        RestoreRegistry(hookdata);
       RETURN_ERROR_RESULT(ResultCode::InternalError,
-                          "Could not make 32-bit stdin pipe inheritable (err %u)", err);
+                          "Could not make native stdin pipe inheritable (err %u)", err);
     }
 
     si.hStdInput = childEnd;
@@ -1700,8 +2491,9 @@ RDResult Process::StartGlobalHook(const rdcstr &pathmatch, const rdcstr &capture
   if(retValue == FALSE)
   {
     CloseHandle(hookdata.dataNative.pipe);
-    RestoreRegistry(hookdata);
-    RETURN_ERROR_RESULT(ResultCode::InternalError, "Can't launch renderdoccmd from '%s' (err %u)",
+    if(hookdata.usedRegistry)
+      RestoreRegistry(hookdata);
+    RETURN_ERROR_RESULT(ResultCode::InternalError, "Can't launch BreadLaunch from '%s' (err %u)",
                         cmdpathNative.c_str(), err);
   }
 
@@ -1710,64 +2502,70 @@ RDResult Process::StartGlobalHook(const rdcstr &pathmatch, const rdcstr &capture
 
   RDCEraseEl(pi);
 
-// repeat the process for the Wow32 renderdoccmd
+// repeat the process for the Wow32 BreadLaunch if available
 #if ENABLED(RDOC_X64)
-  params = StringFormat::Fmt(
-      "\"%s\" globalhook --match \"%s\" --capfile \"%s\" --debuglog \"%s\" --capopts \"%s\"",
-      cmdpathWow32.c_str(), pathmatch.c_str(), capturefile.c_str(), debugLogfile.c_str(),
-      optstr.c_str());
-
-  paramsAlloc = StringFormat::UTF82Wide(params);
-
+  if(!cmdpathWow32.empty())
   {
-    SECURITY_ATTRIBUTES pipeSec;
-    pipeSec.nLength = sizeof(SECURITY_ATTRIBUTES);
-    pipeSec.bInheritHandle = TRUE;
-    pipeSec.lpSecurityDescriptor = NULL;
+    params = StringFormat::Fmt(
+        "\"%s\" globalhook%s --match \"%s\" --capfile \"%s\" --debuglog \"%s\" --capopts \"%s\" --customdll \"%s\"",
+        cmdpathWow32.c_str(), windowHookFlag, pathmatch.c_str(), capturefile.c_str(),
+        debugLogfile.c_str(), optstr.c_str(), customDLL.c_str());
 
-    BOOL res;
-    res = CreatePipe(&childEnd, &hookdata.dataWow32.pipe, &pipeSec, 0);
+    paramsAlloc = StringFormat::UTF82Wide(params);
 
-    if(!res)
     {
-      err = GetLastError();
-      RestoreRegistry(hookdata);
-      RETURN_ERROR_RESULT(ResultCode::InternalError, "Could not create 64-bit stdin pipe (err %u)",
-                          err);
+      SECURITY_ATTRIBUTES pipeSec;
+      pipeSec.nLength = sizeof(SECURITY_ATTRIBUTES);
+      pipeSec.bInheritHandle = TRUE;
+      pipeSec.lpSecurityDescriptor = NULL;
+
+      BOOL res;
+      res = CreatePipe(&childEnd, &hookdata.dataWow32.pipe, &pipeSec, 0);
+
+      if(!res)
+      {
+        err = GetLastError();
+        if(hookdata.usedRegistry)
+          RestoreRegistry(hookdata);
+        RETURN_ERROR_RESULT(ResultCode::InternalError, "Could not create 32-bit stdin pipe (err %u)",
+                            err);
+      }
+
+      res = SetHandleInformation(hookdata.dataWow32.pipe, HANDLE_FLAG_INHERIT, 0);
+
+      if(!res)
+      {
+        err = GetLastError();
+        if(hookdata.usedRegistry)
+          RestoreRegistry(hookdata);
+        RETURN_ERROR_RESULT(ResultCode::InternalError,
+                            "Could not make 32-bit stdin pipe inheritable (err %u)", err);
+      }
+
+      si.hStdInput = childEnd;
     }
 
-    res = SetHandleInformation(hookdata.dataWow32.pipe, HANDLE_FLAG_INHERIT, 0);
+    retValue = CreateProcessW(NULL, &paramsAlloc[0], &pSec, &tSec, true, CREATE_NEW_CONSOLE, NULL,
+                              NULL, &si, &pi);
 
-    if(!res)
+    err = GetLastError();
+
+    // we don't need this end anymore
+    CloseHandle(childEnd);
+
+    if(retValue == FALSE)
     {
-      err = GetLastError();
-      RestoreRegistry(hookdata);
-      RETURN_ERROR_RESULT(ResultCode::InternalError,
-                          "Could not make 64-bit stdin pipe inheritable (err %u)", err);
+      CloseHandle(hookdata.dataNative.pipe);
+      CloseHandle(hookdata.dataWow32.pipe);
+      if(hookdata.usedRegistry)
+        RestoreRegistry(hookdata);
+      RETURN_ERROR_RESULT(ResultCode::InternalError, "Can't launch BreadLaunch from '%s' (err %u)",
+                          cmdpathWow32.c_str(), err);
     }
 
-    si.hStdInput = childEnd;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
   }
-
-  retValue = CreateProcessW(NULL, &paramsAlloc[0], &pSec, &tSec, true, CREATE_NEW_CONSOLE, NULL,
-                            NULL, &si, &pi);
-
-  err = GetLastError();
-
-  // we don't need this end anymore
-  CloseHandle(childEnd);
-
-  if(retValue == FALSE)
-  {
-    CloseHandle(hookdata.dataNative.pipe);
-    CloseHandle(hookdata.dataWow32.pipe);
-    RestoreRegistry(hookdata);
-    RETURN_ERROR_RESULT(ResultCode::InternalError, "Can't launch renderdoccmd from '%s' (err %u)",
-                        cmdpathWow32.c_str(), err);
-  }
-
-  CloseHandle(pi.hThread);
-  CloseHandle(pi.hProcess);
 #endif
 
   // set static global pointer with our data, and launch the thread
@@ -1795,8 +2593,9 @@ void Process::StopGlobalHook()
   Threading::JoinThread(globalHook->pipeThread);
   Threading::CloseThread(globalHook->pipeThread);
 
-  // restore the registry settings from before we started
-  RestoreRegistry(*globalHook);
+  // restore the registry settings from before we started (only if AppInit was modified)
+  if(globalHook->usedRegistry)
+    RestoreRegistry(*globalHook);
 
   delete globalHook;
   globalHook = NULL;

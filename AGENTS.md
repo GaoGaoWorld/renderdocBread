@@ -1,8 +1,31 @@
-# RenderDoc Ultra development rules
+# BreadUltra repository instructions
 
-> **EID performance worktree:** When working in `renderdocUltra-eid-perf`, read [`WORKTREE_ISOLATION.md`](./WORKTREE_ISOLATION.md) before building, deploying, or running it. Keep that worktree's build and test output isolated. Explicitly requested source integration into the main branch must preserve the main checkout's existing work; these isolation rules do not prohibit that integration.
+## Repository rules
 
-> **Read BOTH this file and [`CLAUDE.md`](./CLAUDE.md) before making changes — together they are one unified rule set.** OpenAI Codex and other agents read `AGENTS.md`; Claude Code reads `CLAUDE.md`; each points at the other so neither agent misses a rule. They are complementary, not duplicates: **`AGENTS.md`** (this file) is canonical for the UI/Bread **localization (i18n) rules** below; **`CLAUDE.md`** is canonical for project structure, the build/release pipeline, upstream sync, and pitfalls. If a rule's home is the other file, follow it there and keep the two in sync.
+Start here for any change in this checkout, regardless of the AI client or model. Read both this file and [CLAUDE.md](./CLAUDE.md) before making changes, then open the files for the work being done. Keep each rule in its owning document and update this index when a rule moves. Client-specific instruction files point here.
+
+| Task | Rules and procedures |
+| --- | --- |
+| Code changes and native builds | [Project structure](./CLAUDE.md#project-structure-overview), [build pitfalls](./CLAUDE.md#pitfalls--troubleshooting), [coding style](./docs/CONTRIBUTING/Developing-Change.md#coding-style), and [code formatting](./docs/CONTRIBUTING/Preparing-Commits.md#code-formatting) |
+| Testing and validation | [Tooling rules](#tooling), [RenderDoc testing](./util/test/README.md), and [Bread AI tests](./replaylab/README.md#测试) |
+| Bread AI, MCP, and built-in skills | [Module responsibilities and workspace boundaries](./replaylab/README.md#模块边界), [security boundaries](./replaylab/README.md#安全边界), and [built-in skills](./.agents/skills/) |
+| UI text and translations | [qrenderdoc localization](#ui-localization-mandatory), [Bread Python localization](#bread-built-in-python-integration-localization-mandatory), [translation workflow](./util/i18n/README.md), and [Chinese glossary](./qrenderdoc/Translations/glossary.zh_CN.yaml) |
+| Persistent data and compatibility | [Product and compatibility rules](#product-name-and-compatibility) and [persistent-data upgrades](./CLAUDE.md#persistent-data-compatibility) |
+| Local Development deployment | [Development update delivery](./CLAUDE.md#development-update-delivery) and [Bread AI deployment](./replaylab/README.md#打包与-development-部署) |
+| EID performance and isolated worktrees | [Worktree isolation](./WORKTREE_ISOLATION.md#并行开发约定), [replay measurements](./util/perf/README.md), and [isolated replay](./util/perf/ISOLATED_REPLAY.md) |
+| Git operations and upstream synchronization | [Required approvals](#branch-and-release-completion-mandatory), [branch workflow](./CLAUDE.md#branch-and-release-completion), and [upstream sync](./CLAUDE.md#upstream-sync-guide) |
+| Packaging, updater, and GitHub publication | [Release entry point](#release-packaging-entry-point-mandatory), [shared release configuration](./replaylab/packaging/BreadUltra.package.json), and [release requirements](./replaylab/packaging/RELEASE_REQUIREMENTS.md) |
+
+For work in `renderdocUltra-eid-perf`, read the worktree isolation rules before building, deploying, or running it. Keep its build and test output isolated. Preserve the main checkout's existing work during explicitly requested source integration.
+
+For contributions to upstream RenderDoc, follow its [contribution rules](./docs/CONTRIBUTING.md), including the upstream AI-use rule. Work in this fork uses the branch and release workflow above.
+
+## AI clients
+
+- Start repository-development sessions in this checkout or its intended worktree. Codex and DeepSeek Harness discover `AGENTS.md` there. DeepSeek Harness also reads `CLAUDE.md` through its workspace instructions loader. [DeepSeek Harness instruction loading](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/context/agent-instructions/README.md)
+- Claude Code and Gemini CLI import this file. GitHub Copilot and Cursor link here from their repository instructions. Follow the same index when the client uses DeepSeek or another model provider.
+- When using a direct API or chat client, supply this file, `CLAUDE.md`, and the applicable linked rule files through the client's repository context or as attachments. Bread AI capture and analysis sessions use their own task workspaces, as described in the module boundaries above.
+- After changing repository instructions, run `python util/check_repo_instructions.py` to verify the shared index and client entry points.
 
 ## Tooling
 
@@ -15,13 +38,15 @@ Build a release package only when the user explicitly authorizes packaging for
 this task. A local Development build or deployment is a separate operation.
 
 For any packaging, portable ZIP, release, or distribution request (including “打包”/“发布”),
-read [CLAUDE.md — Release Build Guide](./CLAUDE.md#release-build-guide),
+read the shared [`BreadUltra.package.json`](./replaylab/packaging/BreadUltra.package.json)
+release configuration, [CLAUDE.md — Release Build Guide](./CLAUDE.md#release-build-guide),
 [`replaylab/packaging/RELEASE_REQUIREMENTS.md`](./replaylab/packaging/RELEASE_REQUIREMENTS.md),
 [`replaylab/packaging/README.md`](./replaylab/packaging/README.md), and
 [`replaylab/dependencies/README.md`](./replaylab/dependencies/README.md) before building or
-assembling artifacts. These checked-in files carry the standing packaging requirements;
-do not depend on another chat, a previous release directory, or the AI's memory.
-Use the current package configuration and sealed dependency inputs. Preserve the complete
+assembling artifacts. Apply the same configuration and required documents in every AI client.
+Run `python replaylab/packaging/release_policy.py --check` from the repository root to validate
+the local contract before packaging or preparing GitHub publication. Use the sealed dependency
+inputs and the documented commands. Preserve the complete
 standard feature inventory unless the user explicitly selects a smaller edition. Complete
 the documented artifact checks before delivery; packaging does not authorize overwriting
 or stopping a running application. Keep release rules in those canonical documents and
@@ -29,7 +54,8 @@ update their links here when the workflow changes.
 
 For releases consumed by the in-app updater, follow the
 [automatic update release contract](./replaylab/packaging/RELEASE_REQUIREMENTS.md#自动更新发布约定)
-and the configured release metadata in the package file's autoUpdate section.
+and the configured release metadata in `portableLayout`, `versioning`, `autoUpdate`, and
+`releaseWorkflow`. Retain evidence against the exact ZIP intended for delivery.
 
 ## Branch and release completion (mandatory)
 
@@ -56,7 +82,7 @@ and published tags.
 
 - Persistent-data upgrades must follow [CLAUDE.md — Persistent data compatibility](./CLAUDE.md#persistent-data-compatibility), including old-format recovery, path identity and preservation of user data.
 
-- **RenderDocBread** is the application/release name; **Bread** is its product family and **Bread AI** is the assistant. Menus, titles, help, diagnostics, new default project names, and product documentation must use this brand.
+- **BreadUltra** is the project name, **Bread** is its product family, and **Bread AI** is the assistant. The Windows main executable, window title prefix, and file version labels use `RdcBread`. GitHub Release ZIPs and the portable launcher use `RenderDocBread` for updater compatibility. The release configuration records both names.
 - Retain legacy `ReplayLab` identifiers only where compatibility requires them: existing storage paths and project data, protocol/schema values, environment variables, executable/module/class names, and the `ReplayLabProjects` translation context. These technical identifiers are not a UI brand and must not be renamed by a presentation-only change.
 - Preserve the names and paths of existing user projects. Only defaults for newly created projects use Bread.
 

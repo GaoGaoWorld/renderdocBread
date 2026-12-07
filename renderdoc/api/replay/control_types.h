@@ -996,7 +996,7 @@ struct NewCaptureData
   DOCUMENT(R"(The API used for this capture, if available.
 
 .. note::
-  May be empty if running with an older version of RenderDoc
+  May be empty if running with an older version of BreadUltra
 
 :type: str
 )");

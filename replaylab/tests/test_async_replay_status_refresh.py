@@ -52,6 +52,9 @@ struct Replay {
   Replay() { worker.moveToThread(&thread); thread.start(); }
   ~Replay() { thread.quit(); thread.wait(); }
   void AsyncInvoke(const QString &, std::function<void(IReplayController*)> fn) {
+    AsyncInvoke(std::move(fn));
+  }
+  void AsyncInvoke(std::function<void(IReplayController*)> fn) {
     QTimer::singleShot(0, &worker, [this,fn]() { fn(&controller); });
   }
 };
@@ -76,6 +79,10 @@ struct CaptureContext {
   }
   void RefreshUIStatus(std::initializer_list<int>, bool, bool) { ++viewers; }
   void ScheduleIdleCheckpointMaintenance() {}
+  void InvokeAfterPresentation(uint32_t, std::function<void()> completed) {
+    GUIInvoke::call(m_MainWindow, std::move(completed));
+  }
+  void LogEIDTiming(const QString &) {}
   void RefreshStatus(); void QueueReplayStatusRefresh(bool force);
 };
 ''' + "void CaptureContext::RefreshStatus()" + methods + r'''

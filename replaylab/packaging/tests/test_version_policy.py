@@ -55,7 +55,7 @@ def test_stale_or_wrong_native_and_runtime_versions_are_rejected(repository):
     assert version.validate_runtime_version(identity["version"], repo=repository) == identity
     with pytest.raises(ValueError, match="Frozen runtime version"):
         version.validate_runtime_version("1.13.136", repo=repository)
-    for prefix in ("RenderDocBread", "q_render_soco_doc"):
+    for prefix in ("BreadUltra", "RdcBread", "RenderDocBread", "q_render_soco_doc"):
         version.validate_gui_output(SimpleNamespace(returncode=0, stdout=f'{prefix} v{identity["version"]}\n', stderr=""), identity["version"])
     for output in ("RenderDocBread v1.44", "RenderDocBread v1.13.136", "random 1.46.137", ""):
         with pytest.raises(ValueError, match="GUI --version"):

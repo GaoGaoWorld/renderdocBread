@@ -78,6 +78,7 @@ def test_compact_rewrite_removes_old_payload_and_preserves_exact_dependency_inve
     runtime = tmp_path / "runtime"; runtime.mkdir()
     _fake_runtime(runtime)
     gui = tmp_path / "gui.exe"; gui.write_bytes(b"gui")
+    gui.with_name("RenderDocBread.exe").write_bytes(b"launcher")
     bindings = tmp_path / "renderdoc.pyd"; bindings.write_bytes(b"current native bindings")
     core = tmp_path / "renderdoc.dll"; core.write_bytes(b"current replay core")
     output = tmp_path / "result.zip"
@@ -113,6 +114,7 @@ def test_core_rewrite_omits_all_optional_bytes_but_keeps_unity_and_core_tools(tm
     runtime = tmp_path / "runtime"; runtime.mkdir()
     _fake_runtime(runtime)
     gui = tmp_path / "gui.exe"; gui.write_bytes(b"gui")
+    gui.with_name("RenderDocBread.exe").write_bytes(b"launcher")
     output = tmp_path / "core.zip"
     result = release.compose(base, None, runtime, gui, output)
     with zipfile.ZipFile(output) as z:

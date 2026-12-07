@@ -82,7 +82,7 @@ def from_release(base, output):
     if digest(base) != base.with_suffix(".zip.sha256").read_text().split()[0]:
         raise ValueError("Base release checksum differs")
     with zipfile.ZipFile(base) as archive:
-        prefix = "RenderDocBread/replaylab/tools/capabilities/"
+        prefix = "BreadUltra/replaylab/tools/capabilities/"
         metadata = json.loads(archive.read(prefix + "bread-capabilities.json"))
         if metadata.get("componentArchives"):
             raise ValueError("The supplied release is already compressed")

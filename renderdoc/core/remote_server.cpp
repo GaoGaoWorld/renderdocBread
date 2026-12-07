@@ -317,7 +317,7 @@ static void ActiveRemoteClientThread(ClientThread *threadData,
     reader.ConfigureStructuredExport(&GetRemoteServerChunkName, false, 0, 1.0);
     writer.ConfigureStructuredExport(&GetRemoteServerChunkName, false, 0, 1.0);
 
-    rdcstr filename = FileIO::GetTempFolderFilename() + "/RenderDoc/RemoteServer_Server.log";
+    rdcstr filename = FileIO::GetTempFolderFilename() + "/BreadUltra/RemoteServer_Server.log";
 
     RDCLOG("Logging remote server work to '%s'", filename.c_str());
 
@@ -1375,7 +1375,7 @@ RENDERDOC_CreateRemoteServerConnection(const rdcstr &URL, IRemoteServer **rend)
       const uint32_t revision = forkProtocol ? (remoteVersion >> 16) & 0x7fffU : 0;
       rdcstr ver = StringFormat::Fmt(
           "Server on v%u.%u with replay-control protocol revision %u; this client requires "
-          "revision %u and a matching RenderDoc version", appVersion / 1000, appVersion % 1000,
+          "revision %u and a matching BreadUltra version", appVersion / 1000, appVersion % 1000,
           revision, ReplayControlProtocolRevision);
 
       if(remoteVersion == 0)
@@ -1431,7 +1431,7 @@ RemoteServer::RemoteServer(Network::Socket *sock, const rdcstr &deviceID)
     reader->ConfigureStructuredExport(&GetRemoteServerChunkName, false, 0, 1.0);
     writer->ConfigureStructuredExport(&GetRemoteServerChunkName, false, 0, 1.0);
 
-    rdcstr filename = FileIO::GetTempFolderFilename() + "/RenderDoc/RemoteServer_Client.log";
+    rdcstr filename = FileIO::GetTempFolderFilename() + "/BreadUltra/RemoteServer_Client.log";
 
     RDCLOG("Logging remote server work to '%s'", filename.c_str());
 

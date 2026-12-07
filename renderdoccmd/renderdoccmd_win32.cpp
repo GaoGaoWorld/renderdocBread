@@ -583,7 +583,7 @@ public:
 
     // create each parent directory separately, and use \\s
 
-    dumpFolder += L"RenderDoc";
+    dumpFolder += L"Rdc";
     CreateDirectoryW(dumpFolder.c_str(), NULL);
 
     dumpFolder += L"\\dumps";
@@ -600,7 +600,7 @@ public:
       return 1;
     }
 
-    HANDLE readyEvent = CreateEventA(NULL, TRUE, FALSE, "RENDERDOC_CRASHHANDLE");
+    HANDLE readyEvent = CreateEventA(NULL, TRUE, FALSE, "RDC_CRASHHANDLE");
 
     if(readyEvent != NULL)
     {
@@ -729,7 +729,7 @@ public:
 
           ZeroMemory(paramsAlloc, sizeof(wchar_t) * 512);
 
-          _snwprintf_s(paramsAlloc, 511, 511, L"%s/qrenderdoc.exe --crash %s", exepath.c_str(),
+          _snwprintf_s(paramsAlloc, 511, 511, L"%s/BreadUltra.exe --crash %s", exepath.c_str(),
                        destjson.c_str());
 
           PROCESS_INFORMATION pi;
@@ -777,6 +777,24 @@ private:
   std::string debuglog;
   std::string opts;
   std::string customdll;
+  bool windowHook = false;
+  bool windowHookGetMessage = false;
+
+  struct PipeQuitContext
+  {
+    HANDLE pipe;
+    DWORD mainThreadId;
+  };
+
+  static DWORD WINAPI PipeWaitThread(LPVOID param)
+  {
+    PipeQuitContext *ctx = (PipeQuitContext *)param;
+    char buf[16] = {0};
+    DWORD read = 0;
+    ReadFile(ctx->pipe, buf, sizeof(buf), &read, NULL);
+    PostThreadMessageW(ctx->mainThreadId, WM_QUIT, 0, 0);
+    return 0;
+  }
 
 public:
   GlobalHookCommand() {}
@@ -787,6 +805,8 @@ public:
     parser.add<std::string>("debuglog", 0, "");
     parser.add<std::string>("capopts", 0, "");
     parser.add<std::string>("customdll", 0, "", false, "");
+    parser.add("windowhook", 0, "");
+    parser.add("windowhook-getmessage", 0, "");
   }
   virtual const char *Description() { return "Internal use only!"; }
   virtual bool IsInternalOnly() { return true; }
@@ -798,6 +818,8 @@ public:
     debuglog = parser.get<std::string>("debuglog");
     opts = parser.get<std::string>("capopts");
     customdll = parser.get<std::string>("customdll");
+    windowHookGetMessage = parser.exist("windowhook-getmessage");
+    windowHook = parser.exist("windowhook") || windowHookGetMessage;
     return true;
   }
   virtual int Execute(const CaptureOptions &)
@@ -817,20 +839,20 @@ public:
 
     wchar_t rdocpath[1024];
 
-    // fetch path to our matching renderdoc.dll
-    HMODULE rdoc = GetModuleHandleA("renderdoc.dll");
+    // fetch path to our matching BreadCore.dll
+    HMODULE rdoc = GetModuleHandleA("BreadCore.dll");
 
     if(rdoc == NULL)
     {
-      std::cerr << "globalhook couldn't find renderdoc.dll!" << std::endl;
+      std::cerr << "globalhook couldn't find BreadCore.dll!" << std::endl;
       return 1;
     }
 
     GetModuleFileNameW(rdoc, rdocpath, _countof(rdocpath) - 1);
 
-    size_t dirLen = wcslen(rdocpath) - wcslen(TEXT("renderdoc.dll"));
+    size_t dirLen = wcslen(rdocpath) - wcslen(TEXT("BreadCore.dll"));
     rdocpath[dirLen] = L'\0';
-    wcscat(rdocpath, TEXT("system_load.dll"));
+    wcscat(rdocpath, TEXT("BreadCapture.dll"));
 
 
     FreeLibrary(rdoc);
@@ -880,13 +902,66 @@ public:
           wcsncpy_s(shimdata->customdll, wcustomdll.c_str(), _TRUNCATE);
         }
 
+        if(windowHook)
+          shimdata->flags = RDC_SHIM_FLAG_KEEP_LOADED;
+
         static_assert(sizeof(CaptureOptions) <= sizeof(shimdata->opts),
                       "ShimData options is too small");
 
-        // wait until a write comes in over the pipe
-        char buf[16] = {0};
-        DWORD read = 0;
-        ReadFile(pipe, buf, sizeof(buf), &read, NULL);
+        if(windowHook)
+        {
+          std::wstring shimPath(rdocpath, dirLen);
+          shimPath += TEXT(SHIM_DLL_NAME);
+          HMODULE hShim = LoadLibraryW(shimPath.c_str());
+          HOOKPROC hookProc =
+              hShim ? (HOOKPROC)GetProcAddress(hShim, "RdcShimWindowHookProc") : NULL;
+          HHOOK cbtHook =
+              (hookProc && !windowHookGetMessage) ? SetWindowsHookExW(WH_CBT, hookProc, hShim, 0) : NULL;
+          HHOOK getMsgHook =
+              (hookProc && windowHookGetMessage)
+                  ? SetWindowsHookExW(WH_GETMESSAGE, hookProc, hShim, 0)
+                  : NULL;
+          HHOOK activeHook = cbtHook ? cbtHook : getMsgHook;
+          if(activeHook)
+          {
+            // Ensure this thread has a message queue before PipeWaitThread posts WM_QUIT.
+            MSG msg = {};
+            PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);
+
+            PipeQuitContext quitCtx = {pipe, GetCurrentThreadId()};
+            HANDLE waitThread = CreateThread(NULL, 0, PipeWaitThread, &quitCtx, 0, NULL);
+
+            while(GetMessageW(&msg, NULL, 0, 0) > 0)
+            {
+              TranslateMessage(&msg);
+              DispatchMessageW(&msg);
+            }
+
+            if(waitThread)
+            {
+              WaitForSingleObject(waitThread, 2000);
+              CloseHandle(waitThread);
+            }
+            if(cbtHook)
+              UnhookWindowsHookEx(cbtHook);
+            if(getMsgHook)
+              UnhookWindowsHookEx(getMsgHook);
+          }
+          else
+          {
+            std::cerr << "globalhook failed to install window hook from shim (err "
+                      << GetLastError() << ")." << std::endl;
+          }
+          if(hShim)
+            FreeLibrary(hShim);
+        }
+        else
+        {
+          // wait until a write comes in over the pipe
+          char buf[16] = {0};
+          DWORD read = 0;
+          ReadFile(pipe, buf, sizeof(buf), &read, NULL);
+        }
 
         UnmapViewOfFile(shimdata);
       }

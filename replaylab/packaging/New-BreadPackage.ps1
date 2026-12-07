@@ -8,5 +8,5 @@ $arguments = @('-SkipNativeBuild', '-SkipRuntimeBuild')
 if ($ApplicationDirectory) { $arguments += @('-ApplicationDirectory', $ApplicationDirectory) }
 if ($Destination) { $arguments += @('-Destination', $Destination) }
 if ($AuditOnly) { $arguments += '-AuditOnly' }
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Build-RenderDocBread.ps1') @arguments
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Build-BreadUltra.ps1') @arguments
 exit $LASTEXITCODE

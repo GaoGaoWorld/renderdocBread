@@ -34,4 +34,19 @@
 	<PlatformToolset Condition="'$(PlatformToolset)' == ''">v145</PlatformToolset>
 </PropertyGroup>
 
+<!--
+  Product identity scrubbing.
+
+  __FILE__ is embedded by asserts, RDCLOG call sites and PDB references. Left alone it publishes
+  the checkout path - including the upstream "renderdoc" directory names - inside every injected
+  module, which is exactly the kind of string a game's capture detector scans for. Map the
+  workspace prefixes to neutral drive letters at compile time. Longer (more specific) prefixes
+  must come first so the "renderdoc" directory component is removed rather than merely rebased.
+-->
+<ItemDefinitionGroup Condition="'$(SolutionDir)'!=''">
+	<ClCompile>
+		<AdditionalOptions>/d1trimfile:$(SolutionDir)renderdoc\ /d1trimfile:$(SolutionDir)qrenderdoc\ /d1trimfile:$(SolutionDir) %(AdditionalOptions)</AdditionalOptions>
+	</ClCompile>
+</ItemDefinitionGroup>
+
 </Project>

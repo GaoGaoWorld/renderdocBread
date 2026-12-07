@@ -16,13 +16,15 @@ from pathlib import Path
 import tempfile
 import zipfile
 
-from package_portable import copy_tree, release_files, zip_compress_type
+from package_portable import (LEGACY_CORE_ALIAS, RELEASE_GUI, RELEASE_LAUNCHER, RELEASE_MANIFEST, RELEASE_ROOT,
+                              copy_tree, release_files, standard_update_archive_name, zip_compress_type)
 from prepare_capabilities_bundle import verify
+from release_policy import load_policy
 from runtime_inputs import fingerprint, REPO
 from host_runtime import SUPPORT, runtime_paths
 from version_policy import synchronize as check_versions, validate_runtime_version, validate_gui_version
 
-PREFIX = "RenderDocBread/"
+PREFIX = RELEASE_ROOT + "/"
 CAPS = "replaylab/tools/capabilities/"
 SCOPES = {"replaylab/renderdoc_mcp_bridge": "integrations/replaylab/python/renderdoc_mcp_bridge",
           ".agents/skills": "replaylab/skills", "replaylab/portable_skills": "replaylab/portable-skills",
@@ -45,6 +47,7 @@ def compose(base, capabilities, runtime, gui, output, *, replay_bindings=None, r
         raise ValueError("Base archive checksum differs")
     tools = verify(capabilities, public=True) if capabilities else {"files": [], "physicalFiles": []}
     profile = tools.get("distributionProfile", "extended") if capabilities else "core"
+    config = load_policy()
     if capabilities and profile != "rdc" and not tools.get("componentArchives"):
         raise ValueError("Compressed capabilities are required")
     hosts = json.loads((runtime / "replaylab-runtime-manifest.json").read_text(encoding="utf-8-sig"))
@@ -52,12 +55,22 @@ def compose(base, capabilities, runtime, gui, output, *, replay_bindings=None, r
         raise ValueError("Frozen runtime does not match current source inputs")
     identity = check_versions(REPO)
     validate_runtime_version(hosts.get("version"), repo=REPO)
+    launcher = gui.with_name(RELEASE_LAUNCHER).resolve(strict=True)
+    if profile == config["autoUpdate"]["profile"]:
+        if output.name != standard_update_archive_name(config, identity["version"]):
+            raise ValueError("Compact standard release filename differs from the updater contract")
+        from verify_windows_manifest import verify_execution_level
+        level = config["portableLayout"]["windowsUacExecutionLevel"]
+        verify_execution_level(gui, level)
+        verify_execution_level(launcher, level)
     validate_gui_version(gui, identity["version"])
-    additions = {"RenderDocBread.exe": gui}
+    additions = {RELEASE_GUI: gui, RELEASE_LAUNCHER: launcher}
     if replay_core is not None:
         if replay_bindings is None:
             raise ValueError("A changed replay core requires matching Python bindings")
-        additions["renderdoc.dll"] = replay_core.resolve(strict=True)
+        core = replay_core.resolve(strict=True)
+        additions[LEGACY_CORE_ALIAS["source"]] = core
+        additions[LEGACY_CORE_ALIAS["path"]] = core
     if replay_bindings is not None:
         additions["pymodules/renderdoc.pyd"] = replay_bindings.resolve(strict=True)
     for name, path in runtime_paths(runtime, hosts).items():
@@ -79,7 +92,7 @@ def compose(base, capabilities, runtime, gui, output, *, replay_bindings=None, r
                 continue
             copy_tree(REPO / source, stage / target)
         additions.update({p.relative_to(stage).as_posix(): p for p in release_files(stage)})
-        manifest = json.loads(old.read(PREFIX + "RenderDocBread.manifest.json"))
+        manifest = json.loads(old.read(PREFIX + RELEASE_MANIFEST))
         previous = json.loads(old.read(PREFIX + CAPS + "bread-capabilities.json")) if capabilities and PREFIX + CAPS + "bread-capabilities.json" in old.namelist() else {}
         # Rebased plugin directory names must not silently drop or change data.
         inventory = lambda value: Counter((r["size"], r["sha256"]) for r in value["files"])
@@ -88,8 +101,7 @@ def compose(base, capabilities, runtime, gui, output, *, replay_bindings=None, r
         records = {}
         before = {r["path"]: r for r in manifest["files"]}
         owned = tuple(value + "/" for value in SCOPES.values())
-        core_config = json.loads(Path(__file__).with_name("RenderDocBread.package.json").read_text(encoding="utf-8"))
-        core_tools = set(core_config["toolFiles"]) | set(core_config["toolDirectories"])
+        core_tools = set(config["toolFiles"]) | set(config["toolDirectories"])
         def retained_tool(path):
             if capabilities or not path.startswith("replaylab/tools/"):
                 return True
@@ -129,10 +141,10 @@ def compose(base, capabilities, runtime, gui, output, *, replay_bindings=None, r
                             breadVersion=hosts.get("version"), profile=profile,
                             versioning=identity,
                             files=sorted(records.values(), key=lambda r: r["path"]))
-            new.writestr(PREFIX + "RenderDocBread.manifest.json", encoded(manifest))
+            new.writestr(PREFIX + RELEASE_MANIFEST, encoded(manifest))
     # Verify every released byte, including retained native dependencies.
     with zipfile.ZipFile(pending) as archive:
-        expected = {PREFIX + p for p in records} | {PREFIX + "RenderDocBread.manifest.json"}
+        expected = {PREFIX + p for p in records} | {PREFIX + RELEASE_MANIFEST}
         if set(archive.namelist()) != expected or len(archive.namelist()) != len(expected):
             raise ValueError("Release inventory differs")
         for path, record in records.items():
@@ -159,9 +171,8 @@ if __name__ == "__main__":
     parser.add_argument("--minimal", action="store_true", help="Explicitly omit standard workflow skills/tools")
     args = parser.parse_args()
     if not args.capabilities and not args.minimal:
-        config = json.loads(Path(__file__).with_name("RenderDocBread.package.json").read_text())
         from restore_dependencies import standard_capabilities
-        args.capabilities = standard_capabilities(config)
+        args.capabilities = standard_capabilities(load_policy())
     result = compose(args.base.resolve(), args.capabilities.resolve() if args.capabilities else None, args.runtime.resolve(), args.gui.resolve(), args.output.resolve(), replay_bindings=args.replay_bindings, replay_core=args.replay_core)
     args.receipt.write_bytes(encoded(result))
     print(json.dumps(result))

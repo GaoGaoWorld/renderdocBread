@@ -3032,7 +3032,7 @@ VkResult WrappedVulkan::vkCreateDebugUtilsMessengerEXT(
 {
   // we create an interception object here so that we can dynamically check the state of API
   // messages being muted, since it's quite likely that the application will initialise Vulkan (and
-  // so create a debug report callback) before it messes with RenderDoc's API to unmute messages.
+  // so create a debug report callback) before it messes with BreadUltra's API to unmute messages.
   UserDebugUtilsCallbackData *user = new UserDebugUtilsCallbackData();
   user->createInfo = *pCreateInfo;
   user->muteWarned = false;

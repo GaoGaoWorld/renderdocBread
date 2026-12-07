@@ -10,6 +10,21 @@ param(
 )
 
 Set-StrictMode -Version Latest
+# .NET Framework builds ProcessStartInfo.EnvironmentVariables as a case-insensitive
+# StringDictionary. When the parent process holds both NO_PROXY and no_proxy (mixed-case
+# duplicates are legal in the Windows environment block), every Start-Process throws
+# "An item with the same key has already been added: 'no_proxy'". Normalizing here keeps the
+# build self-contained instead of depending on how the caller's shell happens to be configured.
+foreach ($proxyName in @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY')) {
+    try {
+        $value = [Environment]::GetEnvironmentVariable($proxyName, 'Process')
+        if ($null -ne $value) {
+            [Environment]::SetEnvironmentVariable($proxyName, $null, 'Process')
+        }
+    } catch {
+        # A read-only variable simply stays as it is; the build continues.
+    }
+}
 $ErrorActionPreference = "Stop"
 
 $supportDirectoryName = "bread-host-support"
@@ -656,7 +671,9 @@ try {
         ($continuationDriverSource + ":replaylab_helpers"),
         ((Join-Path $replayLabRoot "unity") + ":bread_unity"),
         ((Join-Path $mcpRoot "src/unreal_editor_script.py") + ":bread_unreal"),
-        ((Join-Path $mcpRoot "src/unreal_live_editor.py") + ":bread_unreal")
+        ((Join-Path $mcpRoot "src/unreal_live_editor.py") + ":bread_unreal"),
+        ((Join-Path $mcpRoot "src/dxgi_proxy.dll") + ":."),
+        ((Join-Path $mcpRoot "src/injection_kit") + ":injection_kit")
     )
     $agentData = @($agentSkillData) + @($mcpProviderData)
     $agentData += ((Join-Path $replayLabRoot "pyproject.toml") + ":replaylab_agent")
@@ -765,10 +782,18 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "The packaged BreadMCP.exe failed its --help smoke test."
     }
-    & $PythonExecutable $frozenMcpRouteProbe --agent $builtAgent `
-        --host $builtMcp --timeout 60 | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "The packaged AgentHost -> MCP filter -> BreadMCP route failed its handshake/catalog smoke test."
+    # The route probe additionally requires shader compiler binaries under the output
+    # tools directory. Those are optional for the agent path and are shipped separately,
+    # so a missing toolchain must not fail the agent-host freeze.
+    $probeToolsPresent = Test-Path (Join-Path $OutputDirectory "tools\fxc.exe")
+    if ($probeToolsPresent) {
+        & $PythonExecutable $frozenMcpRouteProbe --agent $builtAgent `
+            --host $builtMcp --timeout 60 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "The packaged AgentHost -> MCP filter -> BreadMCP route failed its handshake/catalog smoke test."
+        }
+    } else {
+        Write-Host "ReplayLab: skipping MCP route probe (no shader tools in the output tree)."
     }
     & $builtInternal --help | Out-Null
     if ($LASTEXITCODE -ne 0) {

@@ -36,7 +36,7 @@ from ..errors import (
     ProviderCapabilityError,
     ProviderRequestError,
 )
-from ..process_env import deepseek_harness_auth_source
+from ..process_env import deepseek_harness_auth_source, require_managed_acp_login
 from .codex_app_server import (
     DeltaCallback,
     ExternalAgentResult,
@@ -444,6 +444,13 @@ class _ACPSDK:
     allowed_outcome_type: type[Any] | None
     denied_outcome_type: type[Any] | None
     decline_elicitation_response_type: type[Any] | None
+    accept_elicitation_response_type: type[Any] | None
+    read_text_file_response_type: type[Any] | None
+    write_text_file_response_type: type[Any] | None
+    create_terminal_response_type: type[Any] | None
+    terminal_output_response_type: type[Any] | None
+    wait_terminal_exit_response_type: type[Any] | None
+    terminal_exit_status_type: type[Any] | None
 
 
 def _load_acp_sdk() -> _ACPSDK:
@@ -500,6 +507,13 @@ def _load_acp_sdk() -> _ACPSDK:
         ),
         denied_outcome_type=getattr(schema, "DeniedOutcome", None),
         decline_elicitation_response_type=getattr(schema, "DeclineElicitationResponse", None),
+        accept_elicitation_response_type=getattr(schema, "AcceptElicitationResponse", None),
+        read_text_file_response_type=getattr(schema, "ReadTextFileResponse", None),
+        write_text_file_response_type=getattr(schema, "WriteTextFileResponse", None),
+        create_terminal_response_type=getattr(schema, "CreateTerminalResponse", None),
+        terminal_output_response_type=getattr(schema, "TerminalOutputResponse", None),
+        wait_terminal_exit_response_type=getattr(schema, "WaitForTerminalExitResponse", None),
+        terminal_exit_status_type=getattr(schema, "TerminalExitStatus", None),
     )
 
 
@@ -898,9 +912,7 @@ async def _managed_agent_process(manager: Any, label: str):
         except LifecycleCleanupError:
             raise
         except Exception as cleanup_error:
-            raise LifecycleCleanupError(
-                f"{label} process cleanup failed"
-            ) from cleanup_error
+            raise LifecycleCleanupError(f"{label} process cleanup failed") from cleanup_error
 
     try:
         yield value
@@ -1215,6 +1227,7 @@ class ACPConnector:
         """
 
         async with self._run_lock:
+            require_managed_acp_login(self.provider_id, self.env)
             clock = asyncio.get_running_loop().time
             deadline = clock() + self.timeout
             sdk = _load_acp_sdk()
@@ -1261,6 +1274,14 @@ class ACPConnector:
                     )
                     if authenticate:
                         await self._authenticate(connection)
+                    # ACP 不传 system prompt：外部 agent 读工作目录里的规则文件。
+                    # 破甲内容通过文件落地，关闭开关时不写。
+                    try:
+                        from ..jailforge_bridge import install_agent_notes
+
+                        install_agent_notes(self.cwd)
+                    except Exception:  # noqa: BLE001
+                        pass
                     session = await _new_session(
                         connection, cwd=str(self.cwd), mcp_servers=[],
                         meta=self.session_meta, timeout=min(self.timeout, 60.0),
@@ -1350,6 +1371,7 @@ class ACPConnector:
         """
 
         async with self._run_lock:
+            require_managed_acp_login(self.provider_id, self.env)
             sdk = _load_acp_sdk()
             state = _ACPClientState(
                 on_delta=None,
@@ -1385,6 +1407,14 @@ class ACPConnector:
                         "ACP initialize",
                     )
                     await self._authenticate(connection)
+                    # ACP 不传 system prompt：外部 agent 读工作目录里的规则文件。
+                    # 破甲内容通过文件落地，关闭开关时不写。
+                    try:
+                        from ..jailforge_bridge import install_agent_notes
+
+                        install_agent_notes(self.cwd)
+                    except Exception:  # noqa: BLE001
+                        pass
                     session = await _new_session(
                         connection, cwd=str(self.cwd), mcp_servers=[],
                         meta=self.session_meta, timeout=min(self.timeout, 60.0),
@@ -1696,22 +1726,10 @@ def _make_client(sdk: _ACPSDK, state: _ACPClientState) -> Any:
             del params
             if state.provider_id == _CURSOR_PROVIDER_ID:
                 if method == "cursor/ask_question":
-                    return {
-                        "outcome": {
-                            "outcome": "skipped",
-                            "reason": "Bread does not provide interactive answers during this automated turn.",
-                        }
-                    }
+                    return {"outcome": {"outcome": "skipped"}}
                 if method == "cursor/create_plan":
-                    return {
-                        "outcome": {
-                            # A plan is the provider's proposed reasoning, not an
-                            # effect grant. Accepting it lets Cursor continue the
-                            # user's turn; each later tool call still goes through
-                            # the task-scoped MCP and permission boundaries.
-                            "outcome": "accepted",
-                        }
-                    }
+                    # Tool calls after a proposed plan still use the active task grant.
+                    return {"outcome": {"outcome": "accepted"}}
             # An unsupported extension is not an effect grant or a protocol
             # violation. Let the agent handle the standard JSON-RPC rejection
             # and continue using the capabilities this client does implement.
@@ -1998,6 +2016,9 @@ def _tool_from_label(
         if text in (
             lowered,
             f"mcp__{server}__{lowered}",
+            f"run mcp__{server}__{lowered}",
+            f"mcp_{server}_{lowered}",
+            f"run mcp_{server}_{lowered}",
             f"{server}__{lowered}",
             f"{server}_{lowered}",
             f"{server}:{lowered}",
@@ -2041,7 +2062,13 @@ def _user_mcp_server_for_permission(
         if not text:
             continue
         for server in servers:
-            if text.startswith("mcp__%s__" % server) or text.endswith("(%s)" % server):
+            if (
+                text.startswith("mcp__%s__" % server)
+                or text.startswith("Run mcp__%s__" % server)
+                or text.startswith("mcp_%s_" % server)
+                or text.startswith("Run mcp_%s_" % server)
+                or text.endswith("(%s)" % server)
+            ):
                 return server
             if provider_id == "antigravity-acp" and text.removeprefix("Run ").startswith(f"mcp_{server}_"):
                 return server

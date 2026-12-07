@@ -46,7 +46,7 @@ RDOC_EXTERN_CONFIG(bool, D3D12_Debug_RT_Auditing);
 // non-AMD GPUs, which makes captures require AGS on replay. Allow forcing captures to *not* become
 // AGS-dependent.
 RDOC_CONFIG(bool, D3D12_Hack_SuppressAGSRequirement, false,
-            "If enabled, RenderDoc will avoid recording AMD AGS vendor shader extension usage (magic UAV) "
+            "If enabled, BreadUltra will avoid recording AMD AGS vendor shader extension usage (magic UAV) "
             "into D3D12 captures. This can improve replay portability but may change shader behaviour and/or "
             "break correctness if the application relies on AGS intrinsics.");
 

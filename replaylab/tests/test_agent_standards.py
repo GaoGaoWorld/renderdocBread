@@ -65,9 +65,10 @@ def test_core_keeps_only_shared_boundaries() -> None:
 
 
 @pytest.mark.parametrize("role", ROLES)
-def test_every_role_uses_same_conversation_target_boundary_without_shader_script(role: str) -> None:
+def test_every_role_uses_same_conversation_target_boundary_without_shader_script(role: str, monkeypatch) -> None:
     from replaylab_agent.agent_prompts import FRAME_REANALYSIS_GUIDANCE, TASK_TARGET_SELECTION
 
+    monkeypatch.setenv("BREAD_BOOST_PROMPT", "0")
     catalog = CatalogView.load(skill_roots=[SKILL_ROOT])
     prompt = _prompt(catalog, role)
     assert prompt.count(TASK_TARGET_SELECTION) == 1

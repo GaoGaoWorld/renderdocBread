@@ -28,6 +28,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check shared repository instructions
+        run: python util/check_repo_instructions.py
       - name: Install test dependencies
         run: python -m pip install -e "./replaylab[test]" -e ./replaylab/mcp_host "setuptools==84.0.0"
       - name: Test replay evidence and ABI on D3D11, D3D12, Vulkan and OpenGL
@@ -51,8 +53,8 @@ jobs:
           tests/test_codex_inventory_compatibility.py tests/test_external_connectors_optional.py
           tests/test_task_mcp_proxy.py tests/test_conversation_cleanup.py
           --junitxml=${{ runner.temp }}/ai-matrix.xml
-      - name: Check release identity
-        run: python replaylab/packaging/version_policy.py --check
+      - name: Check release policy and identity
+        run: python replaylab/packaging/release_policy.py --check
       - name: Test cache invalidation and portable visual debugging
         run: >-
           python -m pytest -p no:cacheprovider
@@ -65,8 +67,12 @@ jobs:
           replaylab/tests/test_bridge_console_read_throttle.py
           replaylab/tests/test_instance_manifest_durability.py
           --junitxml=${{ runner.temp }}/cache-invalidation.xml
-      - name: Test native version output
-        run: python -m pytest -p no:cacheprovider replaylab/packaging/tests/test_version_policy.py
+      - name: Test release versions and archive validation
+        run: >-
+          python -m pytest -p no:cacheprovider
+          replaylab/packaging/tests/test_version_policy.py
+          replaylab/packaging/tests/test_release_policy.py
+          replaylab/packaging/tests/test_verify_release_archive.py
       - name: Keep matrix results
         if: always()
         uses: actions/upload-artifact@v4

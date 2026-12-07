@@ -399,7 +399,7 @@ TEST_CASE("Test OS-specific functions", "[osspecific]")
     mod.sep = EnvSep::NoSep;
     // Chinese plus supplementary Unicode characters, including values outside Windows ACP 936.
     const rdcstr unicode = "\xe6\xb5\x8b\xe8\xaf\x95\xf0\x9f\x98\x80\xf0\xa0\xae\xb7";
-    mod.value = "C:/Users/" + unicode + "/AppData/Local/RenderDocBread/ui";
+    mod.value = "C:/Users/" + unicode + "/AppData/Local/BreadUltra/ui";
     Process::RegisterEnvironmentModification(mod);
     Process::ApplyEnvironmentModification();
     CHECK(Process::GetEnvVariable(mod.name) == mod.value);

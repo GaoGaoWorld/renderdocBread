@@ -26,6 +26,7 @@
 #include <QDesktopServices>
 #include <QFile>
 #include <QHostInfo>
+#include <QJsonArray>
 #include <QMenu>
 #include <QMetaProperty>
 #include <QMouseEvent>
@@ -36,6 +37,7 @@
 #include <QTextStream>
 #include <QToolBar>
 #include <QToolButton>
+#include <QUuid>
 #include <QPropertyAnimation>
 #include "Code/QRDUtils.h"
 #include "Code/Resources.h"
@@ -92,7 +94,8 @@ LiveCapture::LiveCapture(ICaptureContext &ctx, const QString &hostname, const QS
       m_Hostname(hostname),
       m_HostFriendlyname(friendlyname),
       m_RemoteIdent(ident),
-      m_Main(main)
+      m_Main(main),
+      m_BreadTargetId(QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex()))
 {
   ui->setupUi(this);
 
@@ -199,6 +202,128 @@ LiveCapture::~LiveCapture()
 bool LiveCapture::IsConnected()
 {
   return m_Connected.available();
+}
+
+bool LiveCapture::isReadyToCapture() const
+{
+  if(m_ConnectionPhase != ConnectionPhase::Connected || !m_Connected.available())
+    return false;
+
+  for(const APIStatus &api : m_APIs)
+    if(api.supported && api.presenting)
+      return true;
+
+  return false;
+}
+
+QString LiveCapture::breadCaptureRequestStatus() const
+{
+  // i18n-ignore: machine-readable statuses for the live capture bridge.
+  if(m_ReceivedCaptureCount - m_BreadCaptureBaseline >= m_BreadRequestedFrames)
+    return QStringLiteral("frames-observed");
+  if(m_ConnectionPhase != ConnectionPhase::Connected || !m_Connected.available())
+    return QStringLiteral("disconnected");
+  if(m_BreadPendingFrames.loadAcquire() > 0)
+    return QStringLiteral("queued");
+  if(m_BreadCaptureRequestAge.hasExpired(60000))
+    return QStringLiteral("unconfirmed");
+  return QStringLiteral("awaiting-frames");
+}
+
+QJsonObject LiveCapture::BreadCaptureStatus() const
+{
+  const bool connected =
+      m_ConnectionPhase == ConnectionPhase::Connected && m_Connected.available();
+  // i18n-ignore: machine-readable connection phases for the live capture bridge.
+  QString phase = QStringLiteral("connecting");
+  if(connected)
+    phase = QStringLiteral("connected");
+  else if(m_ConnectionPhase == ConnectionPhase::Failed)
+    phase = QStringLiteral("failed");
+  else if(m_ConnectionPhase != ConnectionPhase::Connecting)
+    phase = QStringLiteral("closed");
+
+  QJsonArray apis;
+  for(auto it = m_APIs.cbegin(); it != m_APIs.cend(); ++it)
+  {
+    const APIStatus &api = it.value();
+    apis.append(QJsonObject{{QStringLiteral("name"), it.key()},
+                            {QStringLiteral("presenting"), api.presenting},
+                            {QStringLiteral("supported"), api.supported},
+                            {QStringLiteral("diagnostic"), QString(api.supportMessage)}});
+  }
+
+  QJsonArray captures;
+  for(int i = qMax(0, m_Captures.size() - 32); i < m_Captures.size(); ++i)
+  {
+    const Capture *capture = m_Captures[i];
+    captures.append(QJsonObject{{QStringLiteral("id"), double(capture->remoteID)},
+                                {QStringLiteral("frame_number"), double(capture->frameNumber)},
+                                {QStringLiteral("api"), capture->api},
+                                {QStringLiteral("saved"), capture->saved},
+                                {QStringLiteral("path"), capture->local ? capture->path : QString()}});
+  }
+
+  QJsonArray children;
+  {
+    QMutexLocker l(&m_ChildrenLock);
+    for(const ChildProcess &child : m_Children)
+      children.append(QJsonObject{{QStringLiteral("pid"), double(child.PID)},
+                                  {QStringLiteral("ident"), double(child.ident)}});
+  }
+
+  QJsonObject result{{QStringLiteral("target_id"), m_BreadTargetId},
+                     {QStringLiteral("name"), m_Target},
+                     {QStringLiteral("pid"), double(m_TargetPID)},
+                     {QStringLiteral("ident"), double(m_RemoteIdent)},
+                     {QStringLiteral("phase"), phase},
+                     {QStringLiteral("connected"), connected},
+                     {QStringLiteral("ready"), isReadyToCapture()},
+                     {QStringLiteral("apis"), apis},
+                     {QStringLiteral("child_processes"), children},
+                     {QStringLiteral("capture_count"), m_Captures.size()},
+                     {QStringLiteral("captures"), captures}};
+  if(m_BreadRequestedFrames > 0)
+  {
+    result.insert(QStringLiteral("last_request"),
+                  QJsonObject{{QStringLiteral("status"), breadCaptureRequestStatus()},
+                              {QStringLiteral("frame_count"), m_BreadRequestedFrames},
+                              {QStringLiteral("observed_since_request"),
+                               m_ReceivedCaptureCount - m_BreadCaptureBaseline}});
+  }
+  return result;
+}
+
+QJsonObject LiveCapture::RequestBreadFrameCapture(int frameCount)
+{
+  QJsonObject result{{QStringLiteral("target_id"), m_BreadTargetId},
+                     {QStringLiteral("frame_count"), frameCount},
+                     {QStringLiteral("capture_count"), m_Captures.size()}};
+  // i18n-ignore: machine-readable outcome and rejection codes for the live capture bridge.
+  QString reason;
+  if(!isLocal() || !isReadyToCapture())
+    reason = QStringLiteral("capture-target-not-ready");
+  else if(frameCount < 1 || frameCount > 30)
+    reason = QStringLiteral("invalid-frame-count");
+  else if(m_BreadPendingFrames.loadAcquire() || countdownTimer.isActive() ||
+          m_TriggerCapture.available() || m_QueueCapture.available() ||
+          (m_BreadCaptureRequestAge.isValid() && !m_BreadCaptureRequestAge.hasExpired(60000) &&
+           m_ReceivedCaptureCount - m_BreadCaptureBaseline < m_BreadRequestedFrames))
+    reason = QStringLiteral("capture-request-pending");
+
+  if(!reason.isEmpty())
+  {
+    result.insert(QStringLiteral("status"), QStringLiteral("rejected"));
+    result.insert(QStringLiteral("reason"), reason);
+    return result;
+  }
+
+  m_BreadCaptureBaseline = m_ReceivedCaptureCount;
+  m_BreadRequestedFrames = frameCount;
+  m_BreadCaptureRequestAge.start();
+  m_BreadPendingFrames.storeRelease(frameCount);
+  result.insert(QStringLiteral("status"), QStringLiteral("queued"));
+  return result;
 }
 
 rdcarray<rdcstr> LiveCapture::GetAPIs()
@@ -1319,6 +1444,7 @@ void LiveCapture::captureAdded(const QString &name, const NewCaptureData &newCap
   ui->captures->addItem(item);
 
   m_Captures.push_back(cap);
+  m_ReceivedCaptureCount++;
 }
 
 void LiveCapture::connectionClosed()
@@ -1431,6 +1557,7 @@ void LiveCapture::connectionThreadEntry()
       conn->Shutdown();
 
     GUIInvoke::call(this, [this]() {
+      m_ConnectionPhase = ConnectionPhase::Failed;
       setTitle(tr("Connection failed"));
       ui->connectionStatus->setText(tr("Failed"));
       ui->connectionIcon->setPixmap(Pixmaps::del(ui->connectionIcon));
@@ -1455,6 +1582,8 @@ void LiveCapture::connectionThreadEntry()
       setTitle(target);
 
     m_Target = target;
+    m_TargetPID = pid;
+    m_ConnectionPhase = ConnectionPhase::Connected;
 
     ui->target->setText(windowTitle());
     ui->connectionIcon->setPixmap(Pixmaps::connect(ui->connectionIcon));
@@ -1522,6 +1651,13 @@ void LiveCapture::connectionThreadEntry()
       conn = NULL;
       m_Connected.acquire();
       return;
+    }
+
+    const int breadFrames = m_BreadPendingFrames.loadAcquire();
+    if(breadFrames > 0 && conn->Connected())
+    {
+      conn->TriggerCapture(uint32_t(breadFrames));
+      m_BreadPendingFrames.storeRelease(0);
     }
 
     TargetControlMessage msg = conn->ReceiveMessage([this](float progress) {
@@ -1658,6 +1794,7 @@ void LiveCapture::connectionThreadEntry()
   }
 
   GUIInvoke::call(this, [this]() {
+    m_ConnectionPhase = ConnectionPhase::Closed;
     ui->connectionStatus->setText(tr("Closed"));
     ui->connectionIcon->setPixmap(Pixmaps::disconnect(ui->connectionIcon));
 

@@ -29,6 +29,7 @@
 #include <QMutex>
 #include <QPointer>
 #include <QSemaphore>
+#include <QSet>
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
@@ -44,6 +45,7 @@ class RDLabel;
 class RDToolButton;
 class RDMenu;
 class LambdaThread;
+class QJsonArray;
 class QMimeData;
 class QProgressBar;
 class QShortcut;
@@ -76,6 +78,11 @@ class MainWindow : public QMainWindow, public IMainWindow, public ICaptureViewer
 {
 private:
   Q_OBJECT
+  Q_PROPERTY(QString breadLiveCaptureStatus READ breadLiveCaptureStatus DESIGNABLE false SCRIPTABLE false)
+  Q_PROPERTY(QString breadLiveCaptureRequest READ breadLiveCaptureRequest WRITE setBreadLiveCaptureRequest
+                 DESIGNABLE false SCRIPTABLE false)
+  Q_PROPERTY(QString breadCaptureAction READ breadCaptureAction WRITE setBreadCaptureAction
+                 DESIGNABLE false SCRIPTABLE false)
 
 public:
   explicit MainWindow(ICaptureContext &ctx);
@@ -242,7 +249,38 @@ private:
   Ui::MainWindow *ui;
   ICaptureContext &m_Ctx;
 
+  QString breadLiveCaptureStatus() const;
+  QString breadLiveCaptureRequest() const { return m_BreadLiveCaptureRequestResult; }
+  void setBreadLiveCaptureRequest(const QString &request);
+  QString breadCaptureAction() const { return m_BreadCaptureActionResult; }
+  void setBreadCaptureAction(const QString &request);
+  void breadPollCaptureAutomation();
+  LiveCapture *breadAttachLocalIdent(uint32_t ident);
+  int breadDiscoverLocalTargets(QJsonArray *attachedTargets = nullptr);
   QList<LiveCapture *> m_LiveCaptures;
+  QString m_BreadLiveCaptureRequestResult;
+  QString m_BreadCaptureActionResult;
+
+  struct BreadProcessWatcherState
+  {
+    bool active = false;
+    QStringList matchPatterns;
+    QString injectMethod = QStringLiteral("auto");
+    QString customDll;
+    CaptureOptions options;
+    rdcarray<EnvironmentModification> env;
+    QSet<uint32_t> baselinePids;
+    QSet<uint32_t> attemptedPids;
+    QList<uint32_t> injectedPids;
+    QString lastError;
+    QString lastTargetId;
+    int attempts = 0;
+  };
+  BreadProcessWatcherState m_BreadWatcher;
+  bool m_BreadGlobalHookOwned = false;
+  QString m_BreadGlobalHookMode;
+  QString m_BreadGlobalHookMatch;
+  QTimer *m_BreadCaptureWatchTimer = nullptr;
 
   QMap<QKeySequence, ShortcutCallback> m_GlobalShortcutCallbacks;
   QMap<QKeySequence, QMap<QWidget *, ShortcutCallback>> m_WidgetShortcutCallbacks;

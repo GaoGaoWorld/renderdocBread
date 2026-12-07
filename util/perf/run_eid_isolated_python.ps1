@@ -61,7 +61,7 @@ try {
   if($RequireIdleReplay -or $AllowForeignGui) {
     # A different checkout's GUI competes for the same GPU and its memory budget.
     # Check both upstream and fork names; never stop another owner's process.
-    $replayNames = @('q_render_soco_doc.exe','qrenderdoc.exe','render_soco_doccmd.exe',
+    $replayNames = @('q_render_soco_doc.exe','qrenderdoc.exe','BreadLaunch.exe',
       'renderdoccmd.exe','eid_replay_python.exe')
     $otherReplay = @(Get-CimInstance Win32_Process | Where-Object {
       $_.ProcessId -ne $PID -and $_.Name -in $replayNames

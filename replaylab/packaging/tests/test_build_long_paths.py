@@ -79,6 +79,6 @@ def test_pinned_dotnet_sdk_and_offline_runtime_are_consistent():
     root = Path(__file__).resolve().parents[1]
     sdk = json.loads((root / "dotnet-sdk.global.json").read_text())
     assert sdk["sdk"] == {"version": "10.0.302", "rollForward": "disable", "allowPrerelease": False}
-    script = (root / "Build-RenderDocBread.ps1").read_text(encoding="utf-8")
+    script = (root / "Build-BreadUltra.ps1").read_text(encoding="utf-8")
     assert script.index("$pinnedSdk") < script.index("Restore-BuildEnvironment.ps1")
     assert "-p:RuntimeFrameworkVersion=10.0.10" in script

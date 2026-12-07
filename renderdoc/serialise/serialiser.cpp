@@ -482,6 +482,15 @@ uint32_t Serialiser<SerialiserMode::Writing>::BeginChunk(uint32_t chunkID, uint6
 }
 
 template <>
+// Declared once on the shared Serialiser template, but only meaningful while reading: a writer
+// has no consumed chunk to jump past. Template bodies that call it unconditionally still need the
+// symbol to exist for the writing instantiation, so provide the refusal here instead of leaving
+// the linker with an unresolved reference.
+void Serialiser<SerialiserMode::Writing>::SkipCurrentChunk()
+{
+  RDCERR("SkipCurrentChunk is only supported when reading");
+}
+
 void Serialiser<SerialiserMode::Writing>::EndChunk()
 {
   m_ActionChunk = false;

@@ -280,6 +280,17 @@ void CreateParentDirectory(const rdcstr &filename)
   }
 }
 
+static bool HasPortableMarker(const rdcstr &directory)
+{
+  for(const char *name : {"RenderDocBread.portable", "BreadUltra.portable", "RdcBread.portable"})
+  {
+    const DWORD attributes = GetFileAttributesW(StringFormat::UTF82Wide(directory + "/" + name).c_str());
+    if(attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+      return true;
+  }
+  return false;
+}
+
 rdcstr GetReplayAppFilename()
 {
   HMODULE hModule = NULL;
@@ -301,13 +312,8 @@ rdcstr GetReplayAppFilename()
     roots.push_back(path + "/..");
   for(const rdcstr &root : roots)
   {
-    FILE *marker = FileIO::fopen(root + "/RenderDocBread.portable", FileIO::ReadBinary);
-    if(marker)
-    {
-      portable = true;
-      FileIO::fclose(marker);
-    }
-    for(const char *name : {"RenderDocBread.exe", "q_render_soco_doc.exe"})
+    portable |= HasPortableMarker(root);
+    for(const char *name : {"RdcBread.exe", "BreadUltra.exe", "RenderDocBread.exe", "q_render_soco_doc.exe"})
     {
       const rdcstr candidate = root + "/" + name;
       FILE *file = FileIO::fopen(candidate, FileIO::ReadBinary);
@@ -389,7 +395,7 @@ void GetDefaultFiles(const rdcstr &logBaseName, rdcstr &capture_filename, rdcstr
 
   wchar_t *filename_start = temp_filename + wcslen(temp_filename);
 
-  wsprintf(filename_start, L"RenderDoc\\%ls_%04d.%02d.%02d_%02d.%02d.rdc", mod, 1900 + now.tm_year,
+  wsprintf(filename_start, L"Rdc\\%ls_%04d.%02d.%02d_%02d.%02d.rdc", mod, 1900 + now.tm_year,
            now.tm_mon + 1, now.tm_mday, now.tm_hour, now.tm_min);
 
   capture_filename = StringFormat::Wide2UTF8(temp_filename);
@@ -398,7 +404,7 @@ void GetDefaultFiles(const rdcstr &logBaseName, rdcstr &capture_filename, rdcstr
 
   rdcwstr wbase = StringFormat::UTF82Wide(logBaseName);
 
-  wsprintf(filename_start, L"RenderDoc\\%ls_%04d.%02d.%02d_%02d.%02d.%02d.log", wbase.c_str(),
+  wsprintf(filename_start, L"Rdc\\%ls_%04d.%02d.%02d_%02d.%02d.%02d.log", wbase.c_str(),
            1900 + now.tm_year, now.tm_mon + 1, now.tm_mday, now.tm_hour, now.tm_min, now.tm_sec);
 
   logging_filename = StringFormat::Wide2UTF8(temp_filename);
@@ -429,10 +435,7 @@ rdcstr GetPlatformAppFolderFilename(const rdcstr &filename)
   {
     rdcstr executable;
     GetExecutableFilename(executable);
-    const rdcwstr marker =
-        StringFormat::UTF82Wide(get_dirname(executable) + "/RenderDocBread.portable");
-    const DWORD attributes = GetFileAttributesW(marker.c_str());
-    if(attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+    if(HasPortableMarker(get_dirname(executable)))
     {
       rdcstr localData = Process::GetEnvVariable("LOCALAPPDATA");
       if(localData.empty())
@@ -449,7 +452,20 @@ rdcstr GetPlatformAppFolderFilename(const rdcstr &filename)
         RDCERR("Cannot resolve the portable configuration directory; refusing user-directory fallback");
         exit(2);
       }
-      rdcstr ret = localData + "/RenderDocBread/ui/" + filename;
+      // Keep the existing profile directory in the same order as the GUI.
+      rdcstr profileDir = localData + "/BreadUltra/ui";
+      for(const char *relative : {"BreadUltra/ui", "RenderDocBread/ui", "BreadUltraBread/ui",
+                                  "RdcBread/ui"})
+      {
+        const rdcstr candidate = localData + "/" + relative;
+        const DWORD attributes = GetFileAttributesW(StringFormat::UTF82Wide(candidate).c_str());
+        if(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY))
+        {
+          profileDir = candidate;
+          break;
+        }
+      }
+      rdcstr ret = profileDir + "/" + filename;
       CreateParentDirectory(ret);
       return ret;
     }
@@ -467,7 +483,7 @@ rdcstr GetPlatformAppFolderFilename(const rdcstr &filename)
   while(ret.back() == '/' || ret.back() == '\\')
     ret.pop_back();
 
-  ret += "\\renderdoc\\" + filename;
+  ret += "\\BreadUltra\\" + filename;
 
   CreateParentDirectory(ret);
 

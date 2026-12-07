@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  One-command Development build for renderdocUltra (RenderDocBread.exe)
+  One-command Development build for renderdocUltra (RdcBread.exe)
   + ReplayLab runtime freeze + integration deploy.
 .DESCRIPTION
   Locates MSBuild via vswhere, builds Development|x64, then deploys the ReplayLab
@@ -88,16 +88,49 @@ $mprops = @(
 if($SkipRuntime){ $mprops += '/p:SkipReplayLabRuntime=true' }
 if($OptimizeReplay -and $DisableReplayOptimization){ Fail 'Choose either OptimizeReplay or DisableReplayOptimization.' }
 $mprops += '/p:ReplayOptimizeDevelopment=' + $(if($DisableReplayOptimization){'false'}else{'true'})
-& $msbuild 'qrenderdoc\qrenderdoc_local.vcxproj' @mprops
-if($LASTEXITCODE){ Fail "MSBuild failed (exit $LASTEXITCODE)." }
+foreach ($proj in @(
+    'renderdoc\renderdoc.vcxproj',
+    'renderdoc\renderdoc_no_export.vcxproj',
+    'renderdoccmd\renderdoccmd.vcxproj',
+    'renderdocshim\renderdocshim.vcxproj',
+    'qrenderdoc\Code\pyrenderdoc\pyrenderdoc_module.vcxproj',
+    'qrenderdoc\Code\pyrenderdoc\qrenderdoc_module.vcxproj',
+    'qrenderdoc\qrenderdoc_local.vcxproj'
+)) {
+  & $msbuild $proj @mprops
+  if($LASTEXITCODE){ Fail "MSBuild failed for $proj (exit $LASTEXITCODE)." }
+}
+
+$outputConfiguration = if($Configuration -eq 'QTDebug'){ 'Development' } else { $Configuration }
+$applicationDirectory = Join-Path $root "$Platform\$outputConfiguration"
+if($Platform -eq 'x64'){
+  Step 'Build RenderDocBread launcher'
+  # The launcher has one x64 configuration and belongs beside the matching GUI.
+  # Always compile it so its UAC manifest stays in sync with the current source.
+  $launcherProject = Join-Path $root 'util\launcher\RenderDocBreadLauncher.vcxproj'
+  $launcherIntermediateDirectory = Join-Path $applicationDirectory 'obj\RenderDocBreadLauncher'
+  & $msbuild $launcherProject "/m:$MaxCpu" /t:Build /p:Configuration=Development /p:Platform=x64 `
+    "/p:SolutionDir=$solutionDir" "/p:OutDir=$applicationDirectory\" "/p:IntDir=$launcherIntermediateDirectory\"
+  if($LASTEXITCODE){ Fail "MSBuild failed for $launcherProject (exit $LASTEXITCODE)." }
+}
 
 # --- deploy ReplayLab integration ---
 if(-not $SkipDeploy){
   Step 'Deploy ReplayLab integration'
   & "$root\util\i18n\deploy_replaylab_integration.ps1" -Configuration $Configuration
+  $developmentDirectory = Join-Path $root "$Platform\$Configuration"
+  $runtimeManifest = Join-Path $developmentDirectory 'replaylab\replaylab-runtime-manifest.json'
+  if(Test-Path -LiteralPath $runtimeManifest){
+    Step 'Deploy sealed Shader tools'
+    $runtimePython = Join-Path $root 'replaylab\.venv\Scripts\python.exe'
+    if(Test-Path -LiteralPath $runtimePython){ $shaderToolsPython = $runtimePython }
+    else { $shaderToolsPython = 'python' }
+    & $shaderToolsPython "$root\replaylab\packaging\deploy_development_shader_tools.py" --application-directory $developmentDirectory
+    if($LASTEXITCODE){ Fail "Shader tool deployment failed (exit $LASTEXITCODE)." }
+  }
 }
 
 Step 'Done'
-$exe = Join-Path $root "x64\$Configuration\RenderDocBread.exe"
+$exe = Join-Path $applicationDirectory 'RdcBread.exe'
 if(Test-Path $exe){ Write-Host "Built OK -> $exe" -ForegroundColor Green }
 else { Write-Host "Build finished but exe not at expected path: $exe" -ForegroundColor Yellow }

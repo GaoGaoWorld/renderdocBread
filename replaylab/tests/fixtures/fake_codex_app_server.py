@@ -144,7 +144,11 @@ for line in sys.stdin:
         account = (
             {
                 "type": "chatgpt",
-                "email": "test@example.invalid",
+                "email": (
+                    "previous@example.invalid"
+                    if mode == "login-reauth" and not login_completed
+                    else "test@example.invalid"
+                ),
                 "planType": "plus",
             }
             if authenticated

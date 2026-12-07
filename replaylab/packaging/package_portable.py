@@ -16,9 +16,17 @@ from pathlib import Path
 from build_fs import long_path, logical_path, temporary_directory
 from file_hashes import digest, warm_digests
 from host_runtime import MANIFEST as HOST_MANIFEST, SUPPORT as HOST_SUPPORT, runtime_paths
+from release_policy import CONFIG_PATH, load_policy
 from version_policy import synchronize as check_versions, validate_runtime_version, validate_gui_output
 
 REPO = Path(__file__).resolve().parents[2]
+PORTABLE_LAYOUT = load_policy()["portableLayout"]
+RELEASE_ROOT = PORTABLE_LAYOUT["archiveRoot"]
+RELEASE_MANIFEST = PORTABLE_LAYOUT["manifestFile"]
+RELEASE_MARKER = PORTABLE_LAYOUT["portableMarker"]
+RELEASE_LAUNCHER = PORTABLE_LAYOUT["launcherExecutable"]
+RELEASE_GUI = PORTABLE_LAYOUT["mainExecutable"]
+LEGACY_CORE_ALIAS = PORTABLE_LAYOUT["legacyCoreAlias"]
 SKIP_DIRS = {"__pycache__", ".git", ".venv", "obj", ".uex-cache", ".uex-analysis",
              ".pytest_cache", "cache", "logs", "setup", "profiles", "config", "src"}
 SKIP_SUFFIXES = {".pdb", ".lib", ".exp", ".ilk", ".pyc", ".log", ".dmp", ".rdc"}
@@ -64,7 +72,7 @@ def standard_update_archive_name(config, version):
     if any(int(segment) > 2**31 - 1 for segment in version.split(".")):
         raise ValueError("The standard release version is out of range for the updater")
     name = update["archiveTemplate"].format(version=version)
-    if name != f"RenderDocBread-{version}-win-x64.zip":
+    if name != f"{RELEASE_ROOT}-{version}-win-x64.zip":
         raise ValueError("The standard release archive name does not match the updater contract")
     return name
 
@@ -159,6 +167,12 @@ def _machine_path_in_metadata(text, host_file):
 
 def audit(root, config):
     errors = [f"Missing {name}" for name in config["requiredFiles"] if not child(root, name).is_file()]
+    if layout := config.get("portableLayout"):
+        from verify_windows_manifest import verify_portable_executables
+        try:
+            verify_portable_executables(root, layout)
+        except (OSError, ValueError) as error:
+            errors.append(str(error))
     native_record, _ = uex_native_input()
     native_inputs = {UEX_NATIVE_PREFIX + r["path"]: r for r in native_record["files"]}
     for path in root.rglob("*"):
@@ -224,7 +238,7 @@ def smoke(root, expected_version=None):
     env["DOTNET_MULTILEVEL_LOOKUP"] = "0"
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     commands = [
-        [root / "RenderDocBread.exe", "--version"],
+        [root / RELEASE_GUI, "--version"],
         [root / "replaylab/replaylab-ai.exe", "-I", "-m", "replaylab_agent.selftest", "--external-mcp-import-smoke"],
         [root / "replaylab/tools/unpackers/uex/uex.exe", "--help"],
         [root / "replaylab/tools/unpackers/assetstudio/AssetStudioModCLI.exe", "--help"],
@@ -242,7 +256,7 @@ def smoke(root, expected_version=None):
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode:
             raise ValueError(f"Relocation smoke failed: {command[0].name}\n{result.stdout[-3000:]}\n{result.stderr[-3000:]}")
-        if command[0].name == "RenderDocBread.exe" and expected_version is not None:
+        if command[0].name == RELEASE_GUI and expected_version is not None:
             validate_gui_output(result, expected_version)
         print(f"Relocation smoke passed: {command[0].name}", flush=True)
         if "--verify-execution" in command:
@@ -251,10 +265,15 @@ def smoke(root, expected_version=None):
                 raise ValueError("Portable execution smoke returned no checked capabilities")
             checked.extend(details["checks"])
         else:
-            checked.append({"RenderDocBread.exe": "native-version", "replaylab-ai.exe": "frozen-mcp-import",
+            checked.append({RELEASE_GUI: "native-version", "replaylab-ai.exe": "frozen-mcp-import",
                 "uex.exe": "self-contained-uex", "AssetStudioModCLI.exe": "assetstudio", "python.exe": "bundled-unity-provider-cli"}[command[0].name])
     from verify_portable_profile import verify as verify_profiles
     checked.append({'portableProfiles': verify_profiles(root)})
+    if expected_version is not None:
+        from windows_profile_process import verify_launcher_instances
+        checked.append({"launcherInstances": verify_launcher_instances(
+            root, f"{PORTABLE_LAYOUT['mainExecutableLabel']} v{expected_version}",
+            PORTABLE_LAYOUT["launcherInstanceSmokeCount"])})
     return checked
 
 
@@ -299,7 +318,10 @@ def assemble(application, gui, runtime, uex, crt, destination, config, audit_onl
                 shutil.copy2(source, root / name)
         for name in config["directories"]:
             copy_tree(child(application, name), root / name)
-        shutil.copy2(gui, root / "RenderDocBread.exe")
+        shutil.copy2(gui, root / RELEASE_GUI)
+        shutil.copy2(gui.with_name(RELEASE_LAUNCHER), root / RELEASE_LAUNCHER)
+        # Published installers require the historical core filename in the incoming manifest.
+        shutil.copy2(root / LEGACY_CORE_ALIAS["source"], root / LEGACY_CORE_ALIAS["path"])
         # Never copy unknown installed extensions into a core distribution.
         for name in config["toolDirectories"]:
             copy_tree(child(application / "replaylab/tools", name), root / "replaylab/tools" / name)
@@ -370,7 +392,7 @@ def assemble(application, gui, runtime, uex, crt, destination, config, audit_onl
             source_target.mkdir(parents=True, exist_ok=True)
             shutil.copy2(decompiler_source, source_target / decompiler_source.name)
         shutil.copy2(Path(__file__).with_name("PORTABLE_README.txt"), root / "README.txt")
-        (root / "RenderDocBread.portable").write_text("renderdocbread-portable/v1\n", encoding="ascii")
+        (root / RELEASE_MARKER).write_text("renderdocbread-portable/v1\n", encoding="ascii")
         (root / "qt.conf").write_text("[Paths]\nPlugins=qtplugins\n", encoding="ascii")
         normalize_receipts(root)
         warm_digests(release_files(root))
@@ -379,43 +401,57 @@ def assemble(application, gui, runtime, uex, crt, destination, config, audit_onl
         verify_compilers(root)
         checked = smoke(logical_path(root), version) if identity else smoke(logical_path(root))
         checked = checked or []
+        if config.get("portableLayout"):
+            checked.insert(0, "embedded-windows-uac-manifests")
         warm_digests(release_files(root))
         audit(root, config)  # tools must not leave caches or machine-specific configuration
         records = [{"path": p.relative_to(root).as_posix(), "size": p.stat().st_size, "sha256": digest(p)}
                    for p in release_files(root)]
         manifest_schema = config["autoUpdate"]["manifestSchema"] if archive_name else "renderdocbread-release/v1"
-        write_json(root / "RenderDocBread.manifest.json", {"schema": manifest_schema,
+        write_json(root / RELEASE_MANIFEST, {"schema": manifest_schema,
                    "product": config["product"], "platform": config["platform"],
                    "breadVersion": version,
                    **({"versioning": identity} if identity else {}),
                    "profile": profile,
                    "createdUtc": datetime.now(timezone.utc).isoformat(), "files": records})
-        audit_receipt = destination / ("RenderDocBread-audit-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".json")
-        write_json(audit_receipt, {"schema": "bread-package-audit/v1", "mode": "audit-only" if audit_only else "package",
+        audit_receipt = destination / (RELEASE_ROOT + "-audit-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".json")
+        audit_result = {"schema": "bread-package-audit/v1", "mode": "audit-only" if audit_only else "package",
             "product": config["product"], "platform": config["platform"], "profile": profile,
             "breadVersion": version,
             "fileCount": len(records), "requiredFileCount": len(config.get("requiredFiles", [])),
             "sourceInputsSha256": read_json(root / "replaylab/replaylab-runtime-manifest.json").get("sourceInputsSha256"),
-            "checks": checked, "passed": True})
-        print(f"Release audit receipt: {audit_receipt}", flush=True)
+            "checks": checked, "passed": True}
         if audit_only:
+            write_json(audit_receipt, audit_result)
+            print(f"Release audit receipt: {audit_receipt}", flush=True)
             print(f"Release audit passed ({len(records)} files)")
             return None
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        archive = destination / (archive_name or f"RenderDocBread-{stamp}-win-x64.zip")
+        archive = destination / (archive_name or f"{RELEASE_ROOT}-{stamp}-win-x64.zip")
         suffix = config["autoUpdate"]["checksumSuffix"] if archive_name else ".sha256"
         checksum = archive.with_name(archive.name + suffix)
         if archive.exists() or checksum.exists():
             raise FileExistsError(f"Choose a new release destination for {archive.name}")
-        pending = archive.with_suffix(".zip.partial")
-        with zipfile.ZipFile(pending, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as output:
-            for path in release_files(root):
-                relative = path.relative_to(root).as_posix()
-                output.write(path, "RenderDocBread/" + relative,
-                             compress_type=zip_compress_type(relative, path.stat().st_size))
-        os.replace(pending, archive)
-        with checksum.open("x", encoding="ascii") as output:
-            output.write(digest(archive) + "  " + archive.name + "\n")
+        with temporary_directory(prefix=".portable-zip-", dir=destination) as pending:
+            pending_archive = Path(pending) / archive.name
+            pending_checksum = Path(pending) / checksum.name
+            with zipfile.ZipFile(pending_archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as output:
+                for path in release_files(root):
+                    relative = path.relative_to(root).as_posix()
+                    output.write(path, RELEASE_ROOT + "/" + relative,
+                                 compress_type=zip_compress_type(relative, path.stat().st_size))
+            pending_checksum.write_bytes(f"{digest(pending_archive)}  {archive.name}\n".encode("ascii"))
+            if archive_name:
+                from verify_release_archive import verify_archive as verify_release_zip
+                zip_result = verify_release_zip(pending_archive, config)
+                audit_result.update(archive=str(archive), checksumFile=str(checksum), sha256=zip_result["sha256"],
+                                    archiveBytes=zip_result["archiveBytes"], verifiedZip=True)
+            if archive.exists() or checksum.exists():
+                raise FileExistsError(f"Choose a new release destination for {archive.name}")
+            pending_archive.rename(archive)
+            pending_checksum.rename(checksum)
+        write_json(audit_receipt, audit_result)
+        print(f"Release audit receipt: {audit_receipt}", flush=True)
         print(f"Created {archive}", flush=True)
         return archive
 
@@ -428,15 +464,16 @@ def main():
     parser.add_argument("--unity-mcp", type=Path, required=True)
     parser.add_argument("--capabilities", type=Path, help="Verified skills/runtime snapshot; defaults to the configured standard bundle")
     parser.add_argument("--minimal", action="store_true", help="Explicitly omit standard workflow skills/tools")
-    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("RenderDocBread.package.json"))
+    parser.add_argument("--config", type=Path, default=CONFIG_PATH)
     parser.add_argument("--audit-only", action="store_true")
     args = parser.parse_args()
+    config = load_policy(args.config)
     if not args.capabilities and not args.minimal:
         from restore_dependencies import standard_capabilities
-        args.capabilities = standard_capabilities(read_json(args.config))
+        args.capabilities = standard_capabilities(config)
     assemble(args.application.resolve(), args.gui.resolve(), args.runtime.resolve(),
              args.uex.resolve() if args.uex else None, args.crt.resolve(), args.destination.resolve(),
-             read_json(args.config), args.audit_only, args.unity_mcp.resolve(), args.capabilities.resolve() if args.capabilities else None)
+             config, args.audit_only, args.unity_mcp.resolve(), args.capabilities.resolve() if args.capabilities else None)
 
 
 if __name__ == "__main__":

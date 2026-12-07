@@ -72,8 +72,8 @@ def main():
         if args.replay_core or args.replay_bindings:
             raise ValueError("Use a complete native directory or individual legacy overrides")
         native = args.native_directory.resolve(strict=True)
-        for relative in ("renderdoc.dll", "system_load.dll", "render_soco_doccmd.exe",
-                         "render_soco_docshim64.dll", "pymodules/renderdoc.pyd", "pymodules/qrenderdoc.pyd"):
+        for relative in ("renderdoc.dll", "system_load.dll", "BreadLaunch.exe",
+                         "BreadShim64.dll", "pymodules/renderdoc.pyd", "pymodules/qrenderdoc.pyd"):
             source = child(native, relative)
             if not source.is_file():
                 raise ValueError("Incomplete matching native build: " + relative)
@@ -81,18 +81,18 @@ def main():
     if args.replay_core and not args.replay_bindings:
         raise ValueError("A changed replay core requires matching Python bindings")
     if not args.capabilities and not args.minimal:
-        package_config = json.loads((REPO / "replaylab/packaging/RenderDocBread.package.json").read_text())
+        package_config = json.loads((REPO / "replaylab/packaging/BreadUltra.package.json").read_text())
         from restore_dependencies import standard_capabilities
         args.capabilities = standard_capabilities(package_config)
     app,runtime,gui=args.application.resolve(),args.runtime.resolve(),args.gui.resolve()
-    if app.is_symlink() or app.is_junction() or not (app/"RenderDocBread.exe").is_file():
+    if app.is_symlink() or app.is_junction() or not (app/"BreadUltra.exe").is_file():
         raise ValueError("Use an existing regular Bread installation")
     # Existing shortcuts may still target the fork's former executable name.
     # Keep those entry points current instead of leaving a second, obsolete UI.
     legacy_launchers = [name for name in ("q_render_soco_doc.exe", "qrenderdoc.exe")
                         if child(app, name).is_file()]
     # Process names/PIDs only: vendor command lines may contain credentials.
-    command="Get-Process | Where-Object { @('RenderDocBread','qrenderdoc','q_render_soco_doc','replaylab-ai','BreadMCP','ReplayLabInternal') -contains $_.ProcessName } | Select-Object Id,Path | ConvertTo-Json -Compress"
+    command="Get-Process | Where-Object { @('BreadUltra','qrenderdoc','q_render_soco_doc','replaylab-ai','BreadMCP','ReplayLabInternal') -contains $_.ProcessName } | Select-Object Id,Path | ConvertTo-Json -Compress"
     running=subprocess.run(["powershell.exe","-NoProfile","-Command",command],capture_output=True,text=True,
         creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),check=True)
     rows=json.loads(running.stdout or "[]");rows=rows if isinstance(rows,list) else [rows]
@@ -117,7 +117,7 @@ def main():
         selected_profile = json.loads((args.capabilities / "bread-capabilities.json").read_text())["distributionProfile"]
     if args.capabilities and selected_profile != "rdc":
         scopes["replaylab/portable_skills"] = "replaylab/portable-skills"
-    preserve=["RenderDocBread.exe","RenderDocBread.portable","replaylab/bread-distribution.json","replaylab/.replaylab-runtime-deployment.json",
+    preserve=["BreadUltra.exe","BreadUltra.portable","replaylab/bread-distribution.json","replaylab/.replaylab-runtime-deployment.json",
               "replaylab/replaylab-runtime-manifest.json"]+["replaylab/"+r["path"] for r in manifest["files"]]
     preserve.extend(legacy_launchers)
     preserve.extend(native_files)
@@ -159,7 +159,7 @@ def main():
         stage=Path(temporary)
         for source,target in scopes.items():
             if source!="replaylab/renderdoc_mcp_bridge": copy_tree(REPO/source,stage/target)
-        shutil.copy2(gui,stage/"RenderDocBread.exe")
+        shutil.copy2(gui,stage/"BreadUltra.exe")
         for relative, source in native_files.items():
             target = child(stage, relative)
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -171,7 +171,7 @@ def main():
             shutil.copy2(args.replay_bindings.resolve(strict=True), stage / "pymodules/renderdoc.pyd")
         for name in legacy_launchers:
             shutil.copy2(gui, stage/name)
-        (stage/"RenderDocBread.portable").write_text("renderdocbread-portable/v1\n",encoding="ascii")
+        (stage/"BreadUltra.portable").write_text("renderdocbread-portable/v1\n",encoding="ascii")
         distribution = {"schema":"bread-distribution/v1","profile":selected_profile}
         if capabilities_directory:
             distribution["capabilitiesDirectory"] = capabilities_directory

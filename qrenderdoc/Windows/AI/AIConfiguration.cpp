@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
@@ -65,6 +66,13 @@ QJsonObject presetFor(const QString &id)
   for(const QJsonValue &value : AIConfiguration::providerPresets())
     if(value.toObject().value(QStringLiteral("id")).toString() == id)
       return value.toObject();
+  // The official DeepSeek Harness preset is known to the AgentHost catalog but may
+  // be absent from an older generated C++ catalog; keep the profile editable and
+  // let the AgentHost handle its ACP command and authentication.
+  if(id == QStringLiteral("deepseek-harness-acp"))
+    for(const QJsonValue &value : AIConfiguration::providerPresets())
+      if(value.toObject().value(QStringLiteral("id")).toString() == QStringLiteral("custom-acp"))
+        return value.toObject();
   return QJsonObject();
 }
 
@@ -513,7 +521,7 @@ bool clearProviderState(const QJsonObject &profile, QString &error)
   QStringList targets = {
       QDir(local).filePath(QStringLiteral("ReplayLab/") + directory + QLatin1Char('/') + id)};
   if(preset == QStringLiteral("codex"))
-    targets.append(QDir(local).filePath(QStringLiteral("RenderDocBread/provider-state/codex/") + id));
+    targets.append(QDir(local).filePath(QStringLiteral("BreadUltra/provider-state/codex/") + id));
   const QString leasePath = QFileInfo(configurationPath()).absolutePath() +
                             QStringLiteral("/provider-use/") + id + QStringLiteral(".lock");
   QDir().mkpath(QFileInfo(leasePath).absolutePath());
@@ -619,6 +627,22 @@ bool AIConfiguration::handles(const QStringList &arguments)
       .contains(arguments[1]);
 }
 
+
+static void appendProfileDiagnostic(const QString &id, const QString &error)
+{
+  const QString appdata =
+      QProcessEnvironment::systemEnvironment().value(QStringLiteral("APPDATA"));
+  if(appdata.isEmpty())
+    return;
+  QDir().mkpath(QDir(appdata).filePath(QStringLiteral("BreadUltra")));
+  QFile file(QDir(appdata).filePath(QStringLiteral("BreadUltra/ai_diagnostics.log")));
+  if(!file.open(QIODevice::Append | QIODevice::Text))
+    return;
+  file.write(QStringLiteral("%1	%2	%3\n")
+                 .arg(QDateTime::currentDateTime().toString(Qt::ISODate), id, error)
+                 .toUtf8());
+}
+
 AIConfiguration::Reply AIConfiguration::execute(const QStringList &arguments, const QByteArray &input)
 {
   Reply reply;
@@ -659,8 +683,11 @@ AIConfiguration::Reply AIConfiguration::execute(const QStringList &arguments, co
       const QString error = validate(row);
       if(!error.isEmpty())
       {
+        // One damaged record must not hide the remaining connections. Keep the diagnostic
+        // visible for repair, skip the bad row, and return the rest.
+        appendProfileDiagnostic(row.value(QStringLiteral("id")).toString(), error);
         reply.diagnostic = error;
-        return reply;
+        continue;
       }
       wire.append(wireProfile(row, active));
     }

@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
  require(AIConversationStore::Save(capture,payload(QJsonArray{row("one","original")}),&error),"legacy save");
  const QString oldPath=AIConversationStore::StoragePathForCapture(capture);
  const QByteArray oldBytes=bytes(oldPath);
- root=QDir(local).filePath("RenderDocBread/ui");
+ root=QDir(local).filePath("BreadUltra/ui");
  require(AIConversationStore::Save(capture,payload(QJsonArray{},"blank"),&error),"blank portable save");
  QByteArray restored;
  require(AIConversationStore::Load(capture,&restored,&error)&&error.isEmpty(),"restore legacy into blank portable");
@@ -63,7 +63,7 @@ int main(int argc, char **argv) {
  require(deleted.value("conversations").toArray().isEmpty(),"stale writer cannot resurrect deleted chat");
  root=QDir(local).filePath("explicit-private-profile");
  require(AIConversationStore::Load(capture,&second,&error)&&second.isEmpty(),"isolated profile must not inherit");
- root=QDir(local).filePath("RenderDocBread/ui");
+ root=QDir(local).filePath("BreadUltra/ui");
  require(AIConversationStore::Load(capture+".different",&second,&error)&&second.isEmpty(),"different capture is separate");
  const QString current=AIConversationStore::StoragePathForCapture(capture);
  QFile corrupt(current);require(corrupt.open(QIODevice::WriteOnly),"write corrupt fixture");corrupt.write("invalid");corrupt.close();
@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
  require(AIConversationStore::Save(largeCapture,payload(QJsonArray{largeOlder}),&error),"large legacy save");
  const QString largeLegacy=AIConversationStore::StoragePathForCapture(largeCapture);
  const QByteArray originalLargeLegacy=bytes(largeLegacy);
- root=QDir(local).filePath("RenderDocBread/ui");
+ root=QDir(local).filePath("BreadUltra/ui");
  require(AIConversationStore::Save(largeCapture,payload(QJsonArray{largeNewer}),&error),"large active save");
  require(AIConversationStore::Load(largeCapture,&second,&error)&&error.isEmpty(),"merge beyond 4 MiB");
  const auto combined=QJsonDocument::fromJson(second).object()["conversations"].toArray()[0].toObject()["messages"].toArray();

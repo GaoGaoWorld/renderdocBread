@@ -140,23 +140,23 @@
 // Global constants
 enum
 {
-  RenderDoc_FirstTargetControlPort = 38920,
+  RenderDoc_FirstTargetControlPort = 47100,
   RenderDoc_LastTargetControlPort = RenderDoc_FirstTargetControlPort + 7,
-  RenderDoc_RemoteServerPort = 39920,
+  RenderDoc_RemoteServerPort = 48100,
 
-  RenderDoc_ForwardPortBase = 38950,
+  RenderDoc_ForwardPortBase = 47150,
   RenderDoc_ForwardTargetControlOffset = 0,
   RenderDoc_ForwardRemoteServerOffset = 9,
   RenderDoc_ForwardPortStride = 10,
 };
 
-#define RENDERDOC_VULKAN_LAYER_NAME "VK_LAYER_RENDERDOC_Capture"
-#define RENDERDOC_VULKAN_LAYER_VAR "ENABLE_VULKAN_RENDERDOC_CAPTURE"
+#define RENDERDOC_VULKAN_LAYER_NAME "VK_LAYER_Bread_Capture"
+#define RENDERDOC_VULKAN_LAYER_VAR "ENABLE_VULKAN_BREAD_CAPTURE"
 
 #define RENDERDOC_ANDROID_LIBRARY "libVIVO50_SystemLoad.so"
 
 // This MUST match the package name in the build process that generates per-architecture packages
-#define RENDERDOC_ANDROID_PACKAGE_BASE "org.renderdoc.renderdoccmd"
+#define RENDERDOC_ANDROID_PACKAGE_BASE "org.breadultra.launch"
 
 /////////////////////////////////////////////////
 // Debugging features configuration

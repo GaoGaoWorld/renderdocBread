@@ -723,7 +723,9 @@ class UnityIntegrationService:
         root = Path(sys.executable).resolve().parent / "tools/unity-mcp"
         marker = root / "bread-unity-provider.json"
         if not marker.is_file():
-            if (root.parents[2] / "RenderDocBread.portable").is_file():
+            application = root.parents[2]
+            if any((application / name).is_file()
+                   for name in ("RenderDocBread.portable", "BreadUltra.portable")):
                 raise UnityIntegrationError("bundled-unity-provider-missing", str(root))
             # Old development installations retain their explicit on-demand setup path.
             return None

@@ -47,7 +47,7 @@ namespace Android
 void adbForwardPorts(uint16_t portbase, const rdcstr &deviceID, uint16_t jdwpPort, int pid,
                      bool silent)
 {
-  const char *forwardCommand = "forward tcp:%i localabstract:renderdoc_%i";
+  const char *forwardCommand = "forward tcp:%i localabstract:breadultra_%i";
 
   adbExecCommand(deviceID,
                  StringFormat::Fmt(forwardCommand, portbase + RenderDoc_ForwardRemoteServerOffset,
@@ -443,7 +443,7 @@ RDResult InstallRenderDocServer(const rdcstr &deviceID)
   rdcstr suff = GetPlainABIName(abis[0]);
 
   paths.push_back(libDir + "/plugins/android/");                                  // Windows install
-  paths.push_back(libDir + "/../share/renderdoc/plugins/android/");               // Linux install
+  paths.push_back(libDir + "/../share/breadultra/plugins/android/");               // Linux install
   paths.push_back(libDir + "/../plugins/android/");                               // macOS install
   paths.push_back(libDir + "/../../build-android/bin/");                          // Local build
   paths.push_back(libDir + "/../../build-android-" + suff + "/bin/");             // Local ABI build
@@ -472,11 +472,11 @@ RDResult InstallRenderDocServer(const rdcstr &deviceID)
   {
 #if RENDERDOC_OFFICIAL_BUILD
     RETURN_ERROR_RESULT(ResultCode::AndroidAPKFolderNotFound,
-                        "RenderDoc APK not found. Your build of RenderDoc may be incomplete.\n"
+                        "BreadUltra APK not found. Your build of BreadUltra may be incomplete.\n"
                         "Check that your device is ARM based, other ABIs are not supported.");
 #else
     RETURN_ERROR_RESULT(ResultCode::AndroidAPKFolderNotFound,
-                        "RenderDoc APK not found. Your build of RenderDoc is incomplete.\n"
+                        "BreadUltra APK not found. Your build of BreadUltra is incomplete.\n"
                         "If this is a development build, consult the documentation for building "
                         "the Android package.\n"
                         "If this is a release build check that your device is ARM based, other "
@@ -736,7 +736,7 @@ struct AndroidRemoteServer : public RemoteServer
       for(const rdcstr &line : lines)
       {
         // hide our own internal packages
-        if(strstr(line.c_str(), "package:org.renderdoc."))
+        if(strstr(line.c_str(), "package:org.breadultra."))
           continue;
 
         if(!strncmp(line.c_str(), "package:", 8))
@@ -1222,7 +1222,7 @@ struct AndroidController : public IDeviceProtocolHandler
 
       // Attempt to prevent the user needing to click through on permissions
       rdcstr auto_grant_permissions =
-          Android::adbExecCommand(deviceID, "shell getprop debug.renderdoc.autograntpermissions")
+          Android::adbExecCommand(deviceID, "shell getprop debug.breadultra.autograntpermissions")
               .strStdout.trimmed();
       if(apiVersion >= 30 && atoi(auto_grant_permissions.c_str()) == 1)
       {
@@ -1247,15 +1247,15 @@ struct AndroidController : public IDeviceProtocolHandler
       rdcstr folderName = Android::GetFolderName(deviceID);
 
       // push settings file into our folder
-      Android::adbExecCommand(deviceID, "push \"" + FileIO::GetAppFolderFilename("renderdoc.conf") +
+      Android::adbExecCommand(deviceID, "push \"" + FileIO::GetAppFolderFilename("breadultra.conf") +
                                             "\" /sdcard/Android/" + folderName + package +
-                                            "/files/renderdoc.conf");
+                                            "/files/breadultra.conf");
 
       // launch the last ABI, as the 64-bit version where possible, or 32-bit version where not.
       // Captures are portable across bitness and in some cases a 64-bit capture can't replay on a
       // 32-bit remote server.
       Android::adbExecCommand(
-          deviceID, "shell am start -n " + package + "/.Loader -e renderdoccmd remoteserver");
+          deviceID, "shell am start -n " + package + "/.Loader -e breadultracmd remoteserver");
     });
 
     // allow the package to start and begin listening before we return
@@ -1506,9 +1506,9 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
                                               opts.EncodeAsString().c_str()));
 
     // try to push our settings file into the appdata folder
-    Android::adbExecCommand(m_deviceID, "push \"" + FileIO::GetAppFolderFilename("renderdoc.conf") +
+    Android::adbExecCommand(m_deviceID, "push \"" + FileIO::GetAppFolderFilename("breadultra.conf") +
                                             "\" /sdcard/Android/" + folderName + processName +
-                                            "/files/renderdoc.conf");
+                                            "/files/breadultra.conf");
 
     rdcstr installedPath = Android::GetPathForPackage(m_deviceID, packageName);
 

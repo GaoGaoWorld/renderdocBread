@@ -24,8 +24,11 @@
 
 #pragma once
 
+#include <QAtomicInt>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFrame>
+#include <QJsonObject>
 #include <QMutex>
 #include <QSemaphore>
 #include <QTimer>
@@ -79,6 +82,13 @@ public:
   void SaveCapture(uint32_t ID, rdcstr filename) override;
   rdcarray<uint32_t> GetChildProcesses() override;
   ICaptureConnection *ConnectToChild(uint32_t pid) override;
+
+  bool IsLocalCapture() const { return isLocal(); }
+  uint32_t RemoteIdent() const { return m_RemoteIdent; }
+  uint32_t TargetPID() const { return m_TargetPID; }
+  const QString &BreadTargetId() const { return m_BreadTargetId; }
+  QJsonObject BreadCaptureStatus() const;
+  QJsonObject RequestBreadFrameCapture(int frameCount);
 
   void SetMonitorScriptPath(const QString &path);
   void SendMonitorScript(const QString &scriptSource);
@@ -189,6 +199,8 @@ private:
   bool checkAllowDelete();
 
   bool isLocal() const;
+  bool isReadyToCapture() const;
+  QString breadCaptureRequestStatus() const;
 
   Ui::LiveCapture *ui;
   ICaptureContext &m_Ctx;
@@ -231,10 +243,26 @@ private:
   QPoint previewDragStart;
 
   QString m_Target;
+  uint32_t m_TargetPID = 0;
+
+  enum class ConnectionPhase
+  {
+    Connecting,
+    Connected,
+    Failed,
+    Closed,
+  };
+  ConnectionPhase m_ConnectionPhase = ConnectionPhase::Connecting;
+  QString m_BreadTargetId;
+  QAtomicInt m_BreadPendingFrames = 0;
+  int m_BreadRequestedFrames = 0;
+  int m_ReceivedCaptureCount = 0;
+  int m_BreadCaptureBaseline = 0;
+  QElapsedTimer m_BreadCaptureRequestAge;
 
   QList<Capture *> m_Captures;
 
-  QMutex m_ChildrenLock;
+  mutable QMutex m_ChildrenLock;
   QList<ChildProcess> m_Children;
   QMap<QString, APIStatus> m_APIs;
 

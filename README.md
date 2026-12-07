@@ -1,10 +1,10 @@
-# RenderDocBread
+# BreadUltra
 
 RenderDoc 史诗升级，内嵌 AI、调试工具，快使用它来调试渲染吧！
 
 直接在捕获帧中提问，让 AI 分析渲染流程、整理和调试 Shader、动态调整 CBuffer；也可以让 AI 将选定的渲染效果移植到 Unity，搭建可编辑的场景，再对照画面逐步调整。
 
-📖 [完整介绍与使用教程：RenderDocBread 史诗升级（知乎）](https://zhuanlan.zhihu.com/p/2098534987763131428)
+📖 [完整介绍与使用教程：BreadUltra 史诗升级（知乎）](https://zhuanlan.zhihu.com/p/2098534987763131428)
 
 ## 下载
 
@@ -38,7 +38,7 @@ https://github.com/user-attachments/assets/22e66080-ca93-40d0-ab08-dcc3c5565b2a
 
 在同一个窗口中查看捕获、阅读整理后的 Shader，并让 Bread AI 调用工作流与工具继续分析。
 
-![RenderDocBread 与内嵌 Bread AI](docs/media/bread/renderdocbread.png)
+![BreadUltra 与内嵌 Bread AI](docs/media/bread/renderdocbread.png)
 
 ### Shader 可视化调试
 
@@ -100,6 +100,8 @@ https://github.com/user-attachments/assets/22e66080-ca93-40d0-ab08-dcc3c5565b2a
 
 ## 从源码构建
 
-普通 `git clone` 会包含完整的封存依赖分卷，构建入口会自动离线还原和校验，无需从 Release 单独下载依赖或运行 Git LFS。开发机需安装 Visual Studio C++、Windows SDK、64 位 Python 3.12 和 .NET SDK；运行 `PACKAGE_RENDERDOCBREAD.cmd`，具体版本和步骤见[构建说明](replaylab/packaging/README.md)。
+普通 `git clone` 会包含完整的封存依赖分卷，构建入口会自动离线还原和校验，无需从 Release 单独下载依赖或运行 Git LFS。开发机需安装 Visual Studio C++、Windows SDK、64 位 Python 3.12 和 .NET SDK。运行 `PACKAGE_BREADULTRA.cmd`，具体版本和步骤见[构建说明](replaylab/packaging/README.md)。
+
+维护者和 AI 工具从同一份[仓库规范索引](AGENTS.md#repository-rules)查阅开发、测试、部署、本地化、分支和发布规则。DeepSeek Harness 可从项目目录加载这些指令。打包和发布继续使用[发布配置](replaylab/packaging/BreadUltra.package.json)执行预检和工件校验。
 
 基于 [RenderDoc](https://github.com/baldurk/renderdoc) 拓展。首方代码许可证见 [LICENSE.md](LICENSE.md)，随附依赖按各自许可证与通知分发。

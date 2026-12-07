@@ -434,8 +434,9 @@ async def test_connect_and_test_emit_stable_terminal_events(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_first_codex_browser_login_reaches_both_terminal_events(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("reauthenticate", [False, True])
+async def test_codex_browser_login_reaches_both_terminal_events(
+    tmp_path, monkeypatch, reauthenticate
 ) -> None:
     """Exercise login -> account/read -> model/list through the CLI contract."""
 
@@ -466,7 +467,11 @@ async def test_first_codex_browser_login_reaches_both_terminal_events(
             environ=dict(os.environ) | {"LOCALAPPDATA": str(tmp_path)},
             codex_factory=lambda resolved, bounded_timeout, environment: (
                 CodexAppServerConnector(
-                    [sys.executable, str(fixture), "login-race"],
+                    [
+                        sys.executable,
+                        str(fixture),
+                        "login-reauth" if reauthenticate else "login-race",
+                    ],
                     cwd=tmp_path,
                     timeout=bounded_timeout,
                     env=environment,
@@ -474,21 +479,22 @@ async def test_first_codex_browser_login_reaches_both_terminal_events(
             ),
         )
 
-    args = _parser().parse_args(
-        [
-            "profile",
-            "subscription",
-            "connect",
-            "--profile",
-            "codex-main",
-            "--flow",
-            "browser",
-            "--timeout",
-            "5",
-            "--start-gated",
-            "--json",
-        ]
-    )
+    command = [
+        "profile",
+        "subscription",
+        "connect",
+        "--profile",
+        "codex-main",
+        "--flow",
+        "browser",
+        "--timeout",
+        "5",
+        "--start-gated",
+        "--json",
+    ]
+    if reauthenticate:
+        command.extend(["--reauthenticate", "--show-account-email"])
+    args = _parser().parse_args(command)
 
     assert await _subscription_command(args, _store(tmp_path), factory) == 0
     assert [item["kind"] for item in emitted] == [
@@ -506,6 +512,10 @@ async def test_first_codex_browser_login_reaches_both_terminal_events(
     assert emitted[-1]["models"] == ["codex-test"]
     assert emitted[-2]["modelReasoningEfforts"] == {"codex-test": ["low", "high"]}
     assert emitted[-1]["modelReasoningEfforts"] == {"codex-test": ["low", "high"]}
+    assert [item["accountEmail"] for item in emitted if "accountEmail" in item] == (
+        ["test@example.invalid"] if reauthenticate else []
+    )
+    assert all("email" not in (item.get("account") or {}) for item in emitted)
 
 
 @pytest.mark.asyncio
@@ -608,6 +618,8 @@ async def test_codex_backend_reuses_account_login_and_model_list(monkeypatch) ->
     assert result.authenticated is True
     assert result.models == ("codex-a", "codex-b")
     assert result.account == {"type": "chatgpt", "planType": "plus"}
+    assert result.account_email == "private@example.test"
+    assert "private@example.test" not in repr(result)
     assert result.message_id == "subscription.codex-sign-in-test-succeeded"
     assert events[0]["kind"] == "loginStarted"
     assert events[0]["messageId"] == "subscription.codex-browser-complete"
@@ -615,6 +627,97 @@ async def test_codex_backend_reuses_account_login_and_model_list(monkeypatch) ->
     assert events[0]["userCode"] == "ABCD-EFGH"
     assert events[1]["kind"] == "loginCompleted"
     assert events[1]["messageId"] == "subscription.codex-login-completed"
+
+
+@pytest.mark.asyncio
+async def test_cancel_codex_reauthentication_keeps_the_previous_session(monkeypatch) -> None:
+    import replaylab_agent.connectors.subscription as subscription
+
+    cancel = asyncio.Event()
+    cancelled_logins: list[str] = []
+
+    class SignedInCodex:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def login_start(self, *, flow):
+            assert flow == "browser"
+            return {"loginId": "replacement", "authUrl": "https://chatgpt.com/fake-login"}
+
+        async def wait_login(self, login_id, *, timeout):
+            assert login_id == "replacement"
+            cancel.set()
+            await asyncio.Future()
+
+        async def cancel_login(self, login_id):
+            cancelled_logins.append(login_id)
+
+        async def logout(self):
+            pytest.fail("starting or cancelling a replacement must not log out the saved account")
+
+        async def account_read(self):
+            pytest.fail("a cancelled login must not verify with the previous account")
+
+    monkeypatch.setattr(subscription, "resolve_agent_executable", lambda *a, **k: sys.executable)
+    backend = subscription.SubscriptionBackend(
+        Profile("codex-main", "codex"),
+        timeout=5,
+        emit=lambda _: None,
+        environ={},
+        codex_factory=lambda *args: SignedInCodex(),
+    )
+    with pytest.raises(subscription.SubscriptionCancelled):
+        await backend.connect("browser", cancel, reauthenticate=True)
+    assert cancelled_logins == ["replacement"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("preset", "login_method"),
+    [
+        ("copilot-acp", "_run_captured_login"),
+        ("cursor-acp", "_run_captured_login"),
+        ("gemini-acp", "_run_terminal_login"),
+        ("antigravity-acp", "_run_terminal_login"),
+        ("deepseek-harness-acp", "_run_deepseek_harness_login"),
+        ("qwen-acp", "_run_terminal_login"),
+        ("kimi-acp", "_run_captured_login"),
+        ("codebuddy-acp", "_run_terminal_login"),
+        ("claude-code-acp", "_run_terminal_login"),
+    ],
+)
+async def test_acp_reauthentication_runs_the_native_login_before_testing(
+    tmp_path, monkeypatch, preset, login_method
+):
+    import replaylab_agent.connectors.subscription as subscription
+
+    monkeypatch.setattr(subscription, "resolve_agent_executable", lambda *args, **kwargs: sys.executable)
+    profile = Profile("another-account", preset, options={"allow_unsandboxed_agent": True})
+    backend = subscription.SubscriptionBackend(
+        profile, timeout=5, emit=lambda _: None, environ={"LOCALAPPDATA": str(tmp_path)}
+    )
+    operations = []
+
+    async def login(selected, *args):
+        assert selected.id == profile.id
+        operations.append("login")
+
+    async def test(selected, cancel):
+        assert selected.id == profile.id
+        operations.append("test")
+        return subscription.SubscriptionResult(True, models=("shared-model",))
+
+    monkeypatch.setattr(backend, login_method, login)
+    monkeypatch.setattr(backend, "_test_acp", test)
+
+    result = await backend.connect("device", asyncio.Event(), reauthenticate=True)
+
+    assert operations == ["login", "test"]
+    assert result.authenticated and result.models == ("shared-model",)
+    assert result.terminal_opened == (login_method == "_run_terminal_login")
 
 
 @pytest.mark.asyncio
@@ -1514,3 +1617,67 @@ async def test_subscription_backend_explains_missing_standard_model_list(
     assert result.model_reasoning_efforts == {"": ["low"]}
     assert "did not expose a standard model list" in result.message
     assert result.message_id == "subscription.acp-test-no-models"
+
+
+
+@pytest.mark.asyncio
+async def test_antigravity_connect_reuses_existing_auth_and_matches_acp_tool_labels(
+    tmp_path, monkeypatch
+) -> None:
+    import replaylab_agent.connectors.subscription as subscription
+    from replaylab_agent.connectors.acp import _tool_from_label
+
+    assert (
+        _tool_from_label(
+            "Run mcp_Bread_get_live_capture_status",
+            frozenset({"get_live_capture_status"}),
+        )
+        == "get_live_capture_status"
+    )
+    assert (
+        _tool_from_label(
+            "mcp_Bread_get_live_capture_status",
+            frozenset({"get_live_capture_status"}),
+        )
+        == "get_live_capture_status"
+    )
+
+    class FakeACP:
+        async def test_connection(self, *, preload_model_reasoning):
+            return {"sessionId": "session-ag", "models": ["gemini-3.8-flash"]}
+
+    popen_called = False
+
+    def forbidden_popen(*args, **kwargs):
+        nonlocal popen_called
+        popen_called = True
+        raise AssertionError("terminal login should not spawn when already authenticated")
+
+    monkeypatch.setattr(
+        subscription,
+        "resolve_agent_executable",
+        lambda profile, *, environ=None: "C:/trusted/agy.exe",
+    )
+    backend = subscription.SubscriptionBackend(
+        Profile(
+            "antigravity-main",
+            "antigravity-acp",
+            options={"allow_unsandboxed_agent": True},
+        ),
+        timeout=5,
+        emit=lambda event: None,
+        environ={"LOCALAPPDATA": str(tmp_path), "PATH": ""},
+        acp_factory=lambda profile, timeout, environment: FakeACP(),
+        popen_factory=forbidden_popen,
+    )
+    environment = backend._environment(backend.profile)
+    scoped_token = Path(environment["USERPROFILE"]) / ".gemini/antigravity-cli/jetski-standalone-oauth-token"
+    scoped_token.parent.mkdir(parents=True)
+    scoped_token.write_bytes(b"fixture-account")
+
+    result = await backend.connect("browser", asyncio.Event())
+
+    assert popen_called is False
+    assert result.authenticated is True
+    assert result.terminal_opened is False
+    assert result.models == ("gemini-3.8-flash",)

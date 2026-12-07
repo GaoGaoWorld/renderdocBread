@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-CONFIG = "replaylab/packaging/RenderDocBread.package.json"
+CONFIG = "replaylab/packaging/BreadUltra.package.json"
 HEADER = "qrenderdoc/Code/BreadVersion.h"
 SOURCES = {
     "replaylab/pyproject.toml": r'(?m)^version = "[^"\r\n]+"$',
@@ -92,8 +92,8 @@ def validate_runtime_version(version, *, repo=REPO, config=None):
 
 def validate_gui_output(result, version):
     output = result.stdout + "\n" + result.stderr
-    # The non-portable executable deliberately retains the legacy settings ID.
-    found = re.findall(r"\b(?:RenderDocBread|q_render_soco_doc)\s+v?([0-9]+\.[0-9]+\.[0-9]+)\b", output)
+    # Development and legacy executables can report their original product names.
+    found = re.findall(r"\b(?:BreadUltra|RdcBread|RenderDocBread|q_render_soco_doc)\s+v?([0-9]+\.[0-9]+\.[0-9]+)\b", output)
     if result.returncode or found != [version]:
         raise ValueError(f"GUI --version must match Bread release {version}: {output.strip()[:500]}")
 

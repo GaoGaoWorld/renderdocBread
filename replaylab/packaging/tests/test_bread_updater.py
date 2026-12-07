@@ -18,9 +18,9 @@ EXE = "RenderDocBread.exe"
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Uses the Windows portable updater")
 
 
-def manifest(version, files):
+def manifest(version, files, product="RenderDocBread"):
     return json.dumps({
-        "schema": "renderdocbread-release/v1", "product": "RenderDocBread",
+        "schema": "renderdocbread-release/v1", "product": product,
         "platform": "windows-x64", "profile": "standard", "breadVersion": version,
         "files": [{"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
                   for name, data in files.items()],
@@ -69,16 +69,30 @@ def locked_file(path):
         kernel.CloseHandle(handle)
 
 
-@pytest.mark.parametrize("failure", [None, "hash", "collision", "locked", "traversal"])
-def test_update_preserves_data_and_recovers_from_failure(tmp_path, launcher, failure):
+@pytest.mark.parametrize("failure,old_product,split_launch", [
+    (None, "RenderDocBread", False),
+    ("hash", "RenderDocBread", False),
+    ("collision", "RenderDocBread", False),
+    ("locked", "RenderDocBread", False),
+    ("traversal", "RenderDocBread", False),
+    (None, "RenderDocBread", True),
+    (None, "BreadUltra", True),
+])
+def test_update_preserves_data_and_recovers_from_failure(tmp_path, launcher, failure, old_product, split_launch):
     app = tmp_path / "\u4fbf\u643a\u7248 Bread"
     stage = app / ".bread-update-test"
     stage.mkdir(parents=True)
     shutil.copyfile(SCRIPT, stage / SCRIPT.name)
     (stage / SCRIPT.name).chmod(stat.S_IREAD)  # QFile::copy retains the Qt resource permissions.
     shared = {EXE: launcher, "RenderDocBread.portable": b"portable"}
-    old = {**shared, "renderdoc.dll": b"old", "tools/obsolete.txt": b"obsolete"}
+    old = {f"{old_product}.exe": launcher, f"{old_product}.portable": b"portable",
+           "renderdoc.dll": b"old", "tools/obsolete.txt": b"obsolete"}
     new = {**shared, "renderdoc.dll": b"new", "tools/new.txt": b"replacement"}
+    if split_launch:
+        # The new installer should wait on the main GUI, never the handoff executable.
+        new[EXE] = b"launcher fixture should not execute during installer restart"
+        new["RdcBread.exe"] = launcher
+        new["BreadCore.dll"] = new.pop("renderdoc.dll")
     personal = {
         "RenderDoc.config": b"user layout and preferences",
         "projects/example.rdc": b"capture",
@@ -90,8 +104,9 @@ def test_update_preserves_data_and_recovers_from_failure(tmp_path, launcher, fai
         path = app / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    old_manifest = manifest("1.13.127", old)
-    (app / MANIFEST).write_bytes(old_manifest)
+    old_manifest = manifest("1.13.127", old, old_product)
+    old_manifest_name = f"{old_product}.manifest.json"
+    (app / old_manifest_name).write_bytes(old_manifest)
     if failure == "traversal":
         new["../escape.txt"] = b"must never be extracted"
 
@@ -137,7 +152,10 @@ def test_update_preserves_data_and_recovers_from_failure(tmp_path, launcher, fai
         assert (app / MANIFEST).read_bytes() == new_manifest
         for relative, data in new.items():
             assert (app / relative).read_bytes() == data
-        assert not (app / "tools/obsolete.txt").exists()
+        for removed in old.keys() - new.keys():
+            assert not (app / removed).exists()
+        if old_manifest_name != MANIFEST:
+            assert not (app / old_manifest_name).exists()
         assert not stage.exists()
 
 

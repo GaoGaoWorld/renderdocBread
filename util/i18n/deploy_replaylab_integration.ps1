@@ -170,7 +170,7 @@ function Assert-ReplayLabIntegrationTargetStopped {
     $applicationRoot = $target.Substring(0, $target.Length - $suffix.Length)
     Assert-ReplayLabNoReparseComponents $target "ReplayLab integration deployment target" | Out-Null
     $running = @(Get-Process -ErrorAction Stop | Where-Object {
-        $_.ProcessName -in @("RenderDocBread", "qrenderdoc", "q_render_soco_doc")
+        $_.ProcessName -in @("BreadUltra", "qrenderdoc", "q_render_soco_doc")
     })
     foreach ($candidate in $running)
     {

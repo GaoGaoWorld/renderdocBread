@@ -538,17 +538,31 @@ CONFIG_SUPPORT_TYPE(rdcarray<rdcstr>)
 
 void RenderDoc::ProcessConfig()
 {
-  rdcstr confFile = FileIO::GetAppFolderFilename("renderdoc.conf");
+  const rdcstr confFile = FileIO::GetAppFolderFilename("BreadUltra.conf");
+  rdcstr sourceFile = confFile;
+  if(!FileIO::exists(confFile))
+  {
+    // Read legacy names from the selected profile, respecting portable and explicit overrides.
+    for(const char *name : {"renderdoc.conf", "breadultra.conf"})
+    {
+      const rdcstr candidate = FileIO::GetAppFolderFilename(name);
+      if(FileIO::exists(candidate))
+      {
+        sourceFile = candidate;
+        break;
+      }
+    }
+  }
 
-  RDCLOG("Loading config from %s", confFile.c_str());
+  RDCLOG("Loading config from %s", sourceFile.c_str());
 
   SDObject *loadedConfig = NULL;
   bool recoveredLegacy = false;
-  if(!FileIO::exists(confFile))
+  if(!FileIO::exists(sourceFile))
     loadedConfig = new SDObject("config"_lit, "config"_lit);
   else
   {
-    StreamReader reader(FileIO::fopen(confFile, FileIO::ReadBinary));
+    StreamReader reader(FileIO::fopen(sourceFile, FileIO::ReadBinary));
 
     loadedConfig = importXMLConfig(reader, recoveredLegacy);
   }
@@ -557,7 +571,7 @@ void RenderDoc::ProcessConfig()
   {
     m_ConfigLoadFailed = true;
     RDCERR("Failed to load config from %s. Using defaults without overwriting the file.",
-           confFile.c_str());
+           sourceFile.c_str());
     return;
   }
 
@@ -565,7 +579,7 @@ void RenderDoc::ProcessConfig()
   // returns true if the loaded config is out of date (i.e. there's a value we have which isn't
   // present at all, or the descriptions in the loaded config are old).
   bool outofDate = ::MergeConfigValues(rdcstr(), m_Config, loadedConfig, false);
-  outofDate |= recoveredLegacy;
+  outofDate |= recoveredLegacy || sourceFile != confFile;
 
   // in the replay application, write it back out again if it's out of date. This
   // refreshes the config without changing any customised values and means the user can always edit
@@ -588,7 +602,7 @@ void RenderDoc::ProcessConfig()
       success = !writer.IsErrored();
     }
 
-    // if we successfully wrote the file, move it over the original
+    // Install the current file atomically and keep any pre-rename source intact.
     if(success)
       FileIO::Move(confFile + ".tmp", confFile, true);
   }
@@ -606,7 +620,7 @@ void RenderDoc::SaveConfigSettings()
   }
   if(IsReplayApp())
   {
-    rdcstr confFile = FileIO::GetAppFolderFilename("renderdoc.conf");
+    rdcstr confFile = FileIO::GetAppFolderFilename("BreadUltra.conf");
 
     bool success = false;
 

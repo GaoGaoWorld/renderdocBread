@@ -92,6 +92,9 @@ def prepare(editor: Path) -> Path:
     (project / "Assets/MCPStub/Editor/MCPForUnity.Editor.asmdef").write_text(json.dumps({"name": "MCPForUnity.Editor", "includePlatforms": ["Editor"]}))
     (project / "Assets/MCPStub/Editor/McpAttributes.cs").write_text('''using System;
 namespace MCPForUnity.Editor { public static class McpCiBoot { public static void StartStdioForCi() {} } }
+namespace MCPForUnity.Editor.Services.Transport.Transports {
+public static class StdioBridgeHost { public static bool IsRunning => false; }
+}
 namespace MCPForUnity.Editor.Tools {
 [AttributeUsage(AttributeTargets.Class)] public sealed class McpForUnityToolAttribute:Attribute { public McpForUnityToolAttribute(string name){} public string Description {get;set;} }
 [AttributeUsage(AttributeTargets.Property)] public sealed class ToolParameterAttribute:Attribute { public ToolParameterAttribute(string name){} public string Description {get;set;} public bool Required {get;set;} }

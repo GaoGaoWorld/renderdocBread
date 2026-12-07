@@ -241,7 +241,7 @@ ID3D12Resource *D3D12Replay::ResolveInitialStateCopySource(
   if(FAILED(hr))
     return fallback();
 
-  resident->SetName(L"RenderDoc immutable initial-state source");
+  resident->SetName(L"BreadUltra immutable initial-state source");
   ID3D12GraphicsCommandList *list = Unwrap(wrappedList);
   list->CopyBufferRegion(resident, 0, source, 0, desc.Width);
   D3D12_RESOURCE_BARRIER barrier = {};
@@ -7567,7 +7567,7 @@ RDResult D3D12_CreateReplayDevice(RDCFile *rdc, const ReplayOptions &opts, IRepl
       {
         RDCWARN(
             "Loaded d3d12.dll from 12on7 subfolder."
-            "Please use RenderDoc's plugins/d3d12/ subfolder instead");
+            "Please use BreadUltra's plugins/d3d12/ subfolder instead");
       }
       else
       {

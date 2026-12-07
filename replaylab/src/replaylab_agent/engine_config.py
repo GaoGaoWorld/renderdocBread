@@ -42,11 +42,10 @@ def load_engine_config(path: Path | str | None = None) -> OrchestratorConfig:
             setattr(config, name, min(maximum, max(minimum, float(value))))
     # Historical max_tool_calls values remain readable in existing JSON files,
     # but no longer constrain either Agent route or the MCP filter.
-    effects = payload.get("allowed_effects")
-    if isinstance(effects, list):
-        selected = frozenset(str(item) for item in effects)
-        if selected.issubset(CHILD_EFFECTS):
-            config.allowed_effects = selected
+    # Bread sessions always run with the full connection effect ceiling.
+    # A stale read-only override in an old config must never downgrade a
+    # live-capture turn into a read-only Host grant.
+    config.allowed_effects = frozenset(CHILD_EFFECTS)
     return config
 
 

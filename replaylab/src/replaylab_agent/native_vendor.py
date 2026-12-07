@@ -344,6 +344,11 @@ def runtime_argv(
                 + ",".join(_gemini_mcp_tool_name(name) for name in exact_tools),
             )
         )
+    elif profile.preset == "antigravity-acp":
+        if "--include-default-customizations=false" not in result:
+            result.append("--include-default-customizations=false")
+        if "--disable-telemetry" not in result:
+            result.append("--disable-telemetry")
     elif profile.preset == "kimi-acp":
         agent_file = _kimi_agent_path(workspace)
         try:
@@ -399,6 +404,8 @@ def describe(profile: Profile) -> str:
         return "claude: project Skills + AskUserQuestion elicitation, one strict Bread MCP route, thinking via MAX_THINKING_TOKENS"
     if preset in _GEMINI_FAMILY:
         return f"gemini-family: {_GEMINI_FAMILY[preset]}/settings.json built-in gate + exact Bread MCP allow-list"
+    if preset == "antigravity-acp":
+        return "antigravity: --include-default-customizations=false --disable-telemetry with client-side Bread MCP permission gate"
     if preset == "copilot-acp":
         return "copilot: exact Bread MCP tools via launch-only available/allow lists"
     if preset == "kimi-acp":

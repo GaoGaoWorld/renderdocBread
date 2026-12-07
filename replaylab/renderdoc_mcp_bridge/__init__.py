@@ -63,6 +63,7 @@ _shader_restore_policy_paths = [__file__, _shader_restore_protocol.__file__,
 _shader_restore_native_paths = []
 for _shader_restore_binary in (
         getattr(rd, "__file__", ""),
+        os.path.join(os.path.dirname(sys.executable), "BreadCore.dll"),
         os.path.join(os.path.dirname(sys.executable), "renderdoc.dll")):
     if _shader_restore_binary and os.path.isfile(_shader_restore_binary):
         _shader_restore_policy_paths.append(_shader_restore_binary)
@@ -1847,6 +1848,10 @@ CONSOLE_QUIET_REQUEST_METHODS = frozenset((
     "get_shader_cbuffer_display_identity",
     "get_shader_workspace_ui_state",
     "get_application_ui_state",
+    "get_live_capture_status",
+    "inspect_target_executable",
+    "list_running_processes",
+    "get_injection_diagnostics",
     "capture_mesh_uv_evidence",
     "recover_shader_candidate_shared_resource_operation",
     "get_symbol_alias_transaction",
@@ -1893,6 +1898,11 @@ def _selection_independent_request(request):
         "get_frame_summary", "get_draw_calls", "get_pass_classification_inputs",
         "get_current_frame_flow_inputs",
         "get_application_ui_state", "control_application_ui", "open_document", "capture_mesh_uv_evidence",
+        "get_live_capture_status", "request_live_frame_capture",
+        "inspect_target_executable", "list_running_processes", "launch_and_inject_target",
+        "inject_into_process", "start_global_hook", "stop_global_hook",
+        "start_process_watcher", "stop_process_watcher",
+        "discover_and_attach_targets", "terminate_target_process", "get_injection_diagnostics",
         "get_shader_cbuffer_display_identity",
         "get_frame_render_flow_outline", "show_frame_render_flow", "resolve_shader_effect_presentation",
         "get_saved_frame_render_flow", "save_frame_render_flow",
@@ -25585,6 +25595,97 @@ def _control_application_ui(params):
     return _invoke_on_ui_sync(lambda: _application_ui().perform(params))
 
 
+def _get_live_capture_status(params):
+    def ui():
+        widget = _ctx.GetMainWindow().Widget()
+        if widget.metaObject().indexOfProperty("breadLiveCaptureStatus") < 0:
+            return {"supported": False, "targets": []}
+        return json.loads(widget.property("breadLiveCaptureStatus"))
+    return _invoke_on_ui_sync(ui)
+
+
+def _request_live_frame_capture(params):
+    target_id = params.get("target_id")
+    frame_count = params.get("frame_count")
+    if not isinstance(target_id, str) or not re.fullmatch(r"[0-9a-f]{32}", target_id):
+        raise ValueError("invalid-capture-target-id")
+    if type(frame_count) is not int or not 1 <= frame_count <= 30:
+        raise ValueError("invalid-frame-count")
+
+    def ui():
+        widget = _ctx.GetMainWindow().Widget()
+        if widget.metaObject().indexOfProperty("breadLiveCaptureRequest") < 0:
+            return {"status": "rejected", "target_id": target_id, "frame_count": frame_count,
+                    "reason": "unsupported-application"}
+        if not widget.setProperty("breadLiveCaptureRequest", json.dumps({
+                "target_id": target_id, "frame_count": frame_count})):
+            raise RuntimeError("live-capture-request-unavailable")
+        result = json.loads(widget.property("breadLiveCaptureRequest"))
+        if result.get("target_id") != target_id or result.get("frame_count") != frame_count:
+            raise RuntimeError("live-capture-request-result-mismatch")
+        return result
+    return _invoke_on_ui_sync(ui)
+
+
+def _perform_capture_action(action, params):
+    payload = dict(params or {})
+    payload["action"] = action
+
+    def ui():
+        widget = _ctx.GetMainWindow().Widget()
+        if widget.metaObject().indexOfProperty("breadCaptureAction") < 0:
+            return {"action": action, "status": "rejected", "reason": "unsupported-application"}
+        if not widget.setProperty("breadCaptureAction", json.dumps(payload)):
+            raise RuntimeError("capture-action-unavailable")
+        raw = widget.property("breadCaptureAction")
+        return json.loads(raw) if raw else {"action": action, "status": "rejected"}
+    return _invoke_on_ui_sync(ui)
+
+
+def _inspect_target_executable(params):
+    return _perform_capture_action("inspect_target_executable", params)
+
+
+def _list_running_processes(params):
+    return _perform_capture_action("list_running_processes", params)
+
+
+def _launch_and_inject_target(params):
+    return _perform_capture_action("launch_and_inject", params)
+
+
+def _inject_into_process(params):
+    return _perform_capture_action("inject_into_process", params)
+
+
+def _start_global_hook(params):
+    return _perform_capture_action("start_global_hook", params)
+
+
+def _stop_global_hook(params):
+    return _perform_capture_action("stop_global_hook", params)
+
+
+def _start_process_watcher(params):
+    return _perform_capture_action("start_process_watcher", params)
+
+
+def _stop_process_watcher(params):
+    return _perform_capture_action("stop_process_watcher", params)
+
+
+def _discover_and_attach_targets(params):
+    return _perform_capture_action("discover_and_attach_targets", params)
+
+
+def _terminate_target_process(params):
+    return _perform_capture_action("terminate_target_process", params)
+
+
+def _get_injection_diagnostics(params):
+    return _perform_capture_action("get_injection_diagnostics", params)
+
+
 def _shutdown_application_ui():
     global _application_ui_controller
     document_module = sys.modules.get(__name__ + ".project_document_viewer")
@@ -25600,6 +25701,19 @@ METHODS = {
     "get_capture_status": _get_capture_status,
     "get_current_renderdoc_context": _get_current_renderdoc_context,
     "get_application_ui_state": _get_application_ui_state,
+    "get_live_capture_status": _get_live_capture_status,
+    "request_live_frame_capture": _request_live_frame_capture,
+    "inspect_target_executable": _inspect_target_executable,
+    "list_running_processes": _list_running_processes,
+    "launch_and_inject_target": _launch_and_inject_target,
+    "inject_into_process": _inject_into_process,
+    "start_global_hook": _start_global_hook,
+    "stop_global_hook": _stop_global_hook,
+    "start_process_watcher": _start_process_watcher,
+    "stop_process_watcher": _stop_process_watcher,
+    "discover_and_attach_targets": _discover_and_attach_targets,
+    "terminate_target_process": _terminate_target_process,
+    "get_injection_diagnostics": _get_injection_diagnostics,
     "open_document": _open_document_rpc,
     "control_application_ui": _control_application_ui,
     "inspect_event": _inspect_event,

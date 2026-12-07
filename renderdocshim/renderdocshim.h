@@ -32,12 +32,16 @@ struct ShimData
   unsigned char opts[512];
 
   wchar_t customdll[2048];    // custom DLL path, empty = use rdocpath
+
+  unsigned int flags;         // bit 0: keep shim resident (e.g. SetWindowsHookEx mode)
 };
 
+#define RDC_SHIM_FLAG_KEEP_LOADED 0x1u
+
 #ifdef WIN64
-#define GLOBAL_HOOK_DATA_NAME "RenderDocGlobalHookData64"
-#define SHIM_DLL_NAME "render_soco_docshim64.dll"
+#define GLOBAL_HOOK_DATA_NAME "RdcGlobalHookData64"
+#define SHIM_DLL_NAME "BreadShim64.dll"
 #else
-#define GLOBAL_HOOK_DATA_NAME "RenderDocGlobalHookData32"
-#define SHIM_DLL_NAME "render_soco_docshim32.dll"
+#define GLOBAL_HOOK_DATA_NAME "RdcGlobalHookData32"
+#define SHIM_DLL_NAME "BreadShim32.dll"
 #endif

@@ -803,7 +803,7 @@ HRESULT WrappedID3D11Device::QueryInterface(REFIID riid, void **ppvObject)
   else if(riid == __uuidof(ID3D11InfoQueue))
   {
     RDCWARN(
-        "Returning a dummy ID3D11InfoQueue that does nothing. RenderDoc takes control of the debug "
+        "Returning a dummy ID3D11InfoQueue that does nothing. BreadUltra takes control of the debug "
         "layer.");
     RDCWARN(
         "If you want direct access, enable API validation and query for %s. This will return the "
@@ -838,9 +838,9 @@ HRESULT WrappedID3D11Device::QueryInterface(REFIID riid, void **ppvObject)
     {
       if(!RenderDoc::Inst().GetCaptureOptions().apiValidation)
       {
-        RDCWARN("API Validation is not enabled, RenderDoc disabled the debug layer.");
+        RDCWARN("API Validation is not enabled, BreadUltra disabled the debug layer.");
         RDCWARN(
-            "Enable this either in the capture options, or using the RenderDoc API before device "
+            "Enable this either in the capture options, or using the BreadUltra API before device "
             "creation.");
       }
       return E_NOINTERFACE;

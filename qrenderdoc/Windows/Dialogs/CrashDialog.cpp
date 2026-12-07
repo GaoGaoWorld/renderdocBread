@@ -145,18 +145,18 @@ CrashDialog::CrashDialog(PersistentConfig &cfg, QVariantMap crashReportJSON, QWi
   else if(replayCrash)
   {
     text =
-        tr("<p>RenderDoc encountered a serious problem. Please take a moment to look over this "
-           "form to check what has been gathered then send it off so that RenderDoc can get "
+        tr("<p>BreadUltra encountered a serious problem. Please take a moment to look over this "
+           "form to check what has been gathered then send it off so that BreadUltra can get "
            "better!</p>");
   }
   else
   {
     text =
-        tr("<p>A crash happened while RenderDoc was injected into your application. It's not "
-           "feasible to tell whether the crash was in your application or in RenderDoc's capturing "
+        tr("<p>A crash happened while BreadUltra was injected into your application. It's not "
+           "feasible to tell whether the crash was in your application or in BreadUltra's capturing "
            "code. The minidump <a href=\"%1\">in the zip</a> might show the problem.</p>"
            "<p>If you don't think your application crashed on its own please take a moment to "
-           "look over this form to check what has been gathered then send it off so that RenderDoc "
+           "look over this form to check what has been gathered then send it off so that BreadUltra "
            "can get better!</p>")
             .arg(QUrl::fromLocalFile(m_ReportPath).toString());
   }
@@ -169,7 +169,7 @@ CrashDialog::CrashDialog(PersistentConfig &cfg, QVariantMap crashReportJSON, QWi
   if(m_Config.CheckUpdate_UpdateAvailable)
   {
     text +=
-        tr("<p><b><a href=\"https://renderdoc.org/builds\">An updated version of RenderDoc</a> is "
+        tr("<p><b><a href=\"https://renderdoc.org/builds\">An updated version of BreadUltra</a> is "
            "available</b>. This bug may be fixed in a newer version, it's advised that you "
            "update to see if the bug is fixed.</p>");
   }
@@ -192,7 +192,7 @@ CrashDialog::CrashDialog(PersistentConfig &cfg, QVariantMap crashReportJSON, QWi
     ui->email->setEnabled(false);
 
     text = tr(
-        "<p>RenderDoc encountered a serious problem. "
+        "<p>BreadUltra encountered a serious problem. "
         "Unfortunately something went wrong while initialising the bug reporter as Qt was unable "
         "to load SSL support at runtime.</p>");
 
@@ -349,7 +349,7 @@ void CrashDialog::on_send_clicked()
                "capture to reproduce the problem it's impossible to tell what "
                "went wrong so a crash report is unfortunately required.\n\n"
                "If you don't wish to share your capture that is OK. You can also email me at <a "
-               "href=\"mailto:baldurk@baldurk.org?subject=RenderDoc%20Unrecoverable%20error\">"
+               "href=\"mailto:baldurk@baldurk.org?subject=BreadUltra%20Unrecoverable%20error\">"
                "baldurk@baldurk.org</a> with information and I can help investigate.</html>"));
       return;
     }

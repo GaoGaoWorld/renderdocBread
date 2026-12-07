@@ -22,10 +22,10 @@ def verify():
             raise AssertionError('Main window is not visible')
         # Exercise the real core's environment reader and UTF-8 filesystem writer.
         rd.SaveConfigSettings()
-        if not (expected / 'renderdoc.conf').is_file():
+        if not (expected / 'BreadUltra.conf').is_file():
             raise AssertionError('Core configuration was not saved in the expected directory')
         result.update(ok=True, mainWindowVisible=True, coreConfigSaved=True,
-                      nativeConfigDirectory=actual)
+                      nativeConfigDirectory=actual, windowTitle=window.windowTitle())
     except Exception:
         result['error'] = traceback.format_exc()
     finally:

@@ -8,10 +8,11 @@
 只有用户明确授权本次打包，才开始构建发行包。开发完成、验收通过和更新本机
 Development 应用均不构成打包或发布授权。
 
-构建入口及参数见 [打包操作说明](README.md)，
-完整依赖、来源和再分发清单见 [依赖说明](../dependencies/README.md)，
-实际文件清单以 [发布配置](RenderDocBread.package.json)、依赖锁文件及封存清单为准。
-修改打包方式时同步更新这些说明，不能只记录在某个聊天或本机临时目录中。
+各类 AI 客户端和打包脚本共用 [发布配置](BreadUltra.package.json)。打开配置中的
+`portableLayout`、`versioning`、`autoUpdate`、`releaseWorkflow`，并阅读其引用的仓库文档。
+从仓库根目录运行 `python replaylab/packaging/release_policy.py --check` 核对发布约定。
+构建入口及参数见 [打包操作说明](README.md)，完整依赖见 [依赖说明](../dependencies/README.md)。
+实际文件清单以发布配置、依赖锁文件及封存清单为准。调整发布规则时同步更新配置和本说明。
 
 ## 1. 默认发行内容
 
@@ -61,7 +62,7 @@ Development 应用均不构成打包或发布授权。
   `v1.46.137`。前两段只读取实际已集成源码的 `renderdoc/api/replay/version.h`，
   不依据网上最新 Release、下载文件名或部分功能的 cherry-pick 提前提高版本。
   核心自己的版本/ABI 检查保持上游 major/minor，不用 Bread 修订号替换它。
-- `RenderDocBread.package.json` 的 `versioning` 是规则和扩展修订号的唯一配置入口。
+- `BreadUltra.package.json` 的 `versioning` 是规则和扩展修订号的唯一配置入口。
   `extensionRevision` 显式递增，升级上游时不重置；重复构建不会自行消耗版本号。
   Windows 版本资源要求各段不超过 65535。发布过的标签和包不能移动或覆盖。
 - 修改修订号或集成上游后运行 `python replaylab/packaging/version_policy.py --write`，
@@ -82,7 +83,7 @@ Development 应用均不构成打包或发布授权。
   校验冻结运行时的 `sourceInputsSha256` 和逐文件哈希；不通过手改指纹让旧 EXE 冒充新源码。
 - 首方 Python bridge 使用仓库 `replaylab/renderdoc_mcp_bridge` 的完整内容，
   发布位置固定为 `integrations/replaylab/python/renderdoc_mcp_bridge`。
-  保留兼容用的 ReplayLab 标识；UI 和发行名称使用 RenderDocBread / Bread / Bread AI。
+  保留兼容用的 ReplayLab 标识。主程序使用 `RdcBread`，助手品牌使用 Bread AI，发布格式见第 7 节。
 - UI/bridge 有变化时遵守根目录本地化规范，完成翻译同步、完整性检查及 GUI 重链接。
   单独修改本文等构建说明，不要求重建已经交付的二进制包。
 
@@ -93,7 +94,7 @@ Development 应用均不构成打包或发布授权。
   只有任务需要部署且目标会话已关闭时才进行本地部署；保留项目、聊天、源码及历史。
 - Native 构建使用 `/m:2` 和显式 `SolutionDir`，不并发运行多个完整 Native 构建。
   使用 `ReplayOptimizeDevelopment=true` 时记录该设置，性能比较保持一致。
-- 主入口默认 Native 输出为 `output/RenderDocBread-native`，组包在系统临时目录完成。
+- 主入口默认 Native 输出为 `output/BreadUltra-native`，组包在系统临时目录完成。
   空间不足时先核对空间，再使用有空间磁盘的独立生成目录。
   `-BuildInputRoot` 只调整恢复的构建输入，`-Destination` 只调整成品位置；
   两者都不会自动移动全部 Native 中间文件。
@@ -106,13 +107,13 @@ Development 应用均不构成打包或发布授权。
 
 ## 5. 选择构建与组包路径
 
-获得本次打包授权后，从仓库根目录执行默认完整入口：
+获得本次打包授权后，在管理员 PowerShell 中从仓库根目录执行默认完整入口：
 
 ```powershell
-./replaylab/packaging/Build-RenderDocBread.ps1
+./replaylab/packaging/Build-BreadUltra.ps1
 ```
 
-也可使用 `PACKAGE_RENDERDOCBREAD.cmd`。主入口负责依赖恢复、翻译门禁、
+也可使用 `PACKAGE_BREADULTRA.cmd`。主入口负责依赖恢复、翻译门禁、
 Native/绑定构建、冻结 Host、UEX 自包含发布及最终组包。
 具体参数以脚本当前 `param` 定义为准，不假设存在历史版本的开关。
 
@@ -138,23 +139,32 @@ Native/绑定构建、冻结 Host、UEX 自包含发布及最终组包。
 | 内容和依赖 | 对照当前发布配置、技能与依赖清单审核；SDK、工具、相邻 DLL、许可证和适用源码齐全 |
 | 冻结运行时 | Host 源码指纹及文件哈希匹配；内嵌与外置技能均正确 |
 | Shader 工具 | 固定版本和哈希正确；实际编译验证需要的 DXIL/SPIR-V 能力及语言服务完整性 |
+| Windows 启动权限 | 从实际交付的两个 EXE 读取嵌入式 manifest，确认执行级别均为 `requireAdministrator` 且 `uiAccess=false` |
+| 启动器多实例 | 按 `portableLayout.launcherInstanceSmokeCount` 在同一个隔离配置中连续启动启动器两次，记录两个同时显示主窗口且已提升的 `RdcBread` 进程 |
 | 重定位运行 | 独立目录（含中文路径）、全新用户配置、去掉开发机 PATH/venv 的主程序、Host、UEX、AssetStudio、Unity Python 和可移植工具实际启动检查 |
 | 隐私和路径 | 发布清单使用相对路径；无凭据、登录状态、连接配置、聊天、用户项目、RDC、源码工作区、日志和构建缓存 |
 | 最终 ZIP | 校验所有清单成员的大小和 SHA-256、精确归档成员集合、无重复/越界路径；确认本次关键二进制的哈希一致；计算最终 ZIP 的 SHA-256 |
+| 更新安装 | 更新路径有变化时，使用最新已公开发行包的原版更新器安装最终候选 ZIP。记录安装文件校验、实际主窗口、用户数据保留及暂存清理 |
 
 原生窗口、后台回读、缩略图和导出是不同路径。比如主视图色彩问题，
 仅验证 headless 图片正确不能证明窗口显示已修复，应覆盖最终窗口呈现。
 构建机上的重定位启动检查也不等于 Windows 10/11 干净机器或所有 GPU/API 均已验收。
 在交付说明中如实区分已经验证的范围与外部条件。
 
-完整入口已执行组包目录审核、编译器能力检查和重定位启动检查；仍需核对最终 ZIP
-内的文件与清单及本次构建一致。增量组包的验证入口见
-[`verify_compact_release.py`](verify_compact_release.py)，其 `--receipt` 和 `--output`
-接收实际发布回执与验证报告路径。检查要覆盖最终交付版本，不能引用另一版的通过记录。
+完整入口审核组包目录、检查编译器能力和重定位启动，并在生成标准成品前校验最终 ZIP。
+用 [`verify_release_archive.py`](verify_release_archive.py) 核对交付 ZIP 及 `.zip.sha256`。
+重定位入口 [`verify_compact_release.py`](verify_compact_release.py) 的 `--receipt` 和 `--output`
+接收发布回执与验证报告路径。所有验证记录须与实际交付版本和 ZIP 的 SHA-256 对应。
 
 ## 7. 命名、校验文件和交付记录
 
-- 可执行文件名为 `RenderDocBread.exe`，ZIP 中仅有一个 `RenderDocBread` 顶层目录。
+- `portableLayout` 定义唯一顶层目录 `RenderDocBread/`、清单 `RenderDocBread.manifest.json`
+  和便携标记 `RenderDocBread.portable`。启动入口 `RenderDocBread.exe` 打开同目录的 `RdcBread.exe`。
+  主程序窗口标题以 `RdcBread` 开头，Windows 文件描述和产品名称也使用 `RdcBread`。
+  两个 EXE 均按 `portableLayout.windowsUacExecutionLevel` 请求管理员身份启动。首次切换到
+  此执行级别的升级验收须覆盖旧版更新器以普通权限发起升级、用户批准 UAC 和新版主窗口重启。
+  每次双击启动器都会打开独立的主程序实例，先打开的窗口可以继续使用。
+  包内 `renderdoc.dll` 必须与本次构建的 `BreadCore.dll` 字节一致，供已安装的旧版更新器验收。
   标准发行使用与实际版本一致的 `RenderDocBread-<version>-win-x64.zip`。
   其他配置的本地包仍可使用时间戳名称。保留旧版，避免同名覆盖。
 - GitHub Release 只上传用户直接使用的完整应用程序包及 SHA-256 校验文件。
@@ -171,11 +181,12 @@ Native/绑定构建、冻结 Host、UEX 自包含发布及最终组包。
 
 ### 自动更新发布约定
 
-[打包配置](RenderDocBread.package.json) 的 `autoUpdate` 保存 GitHub 仓库、目标分支、
+[打包配置](BreadUltra.package.json) 的 `autoUpdate` 保存 GitHub 仓库、目标分支、
 版本格式、标签和附件命名、安装包配置，以及发布渠道和哈希要求。
 标准打包入口使用该配置，从实际冻结 Host 版本生成 ZIP 名称并校验版本格式。
 
-1. 按本规范第 3 节修改 `extensionRevision` 并生成、核对版本文件。从已合并到配置指定分支的干净提交构建完整
+1. 核对最新公开发行版及附件格式。确保候选版本高于最新公开版，再按第 3 节生成、核对版本文件。
+   从已合并到配置指定分支的干净提交构建完整
    Windows x64 标准包。核对冻结 Host 和包内清单版本一致，包内清单使用
    `renderdocbread-release/v1`，且 `profile` 为 `standard`。
 2. 标签为 `v<major>.<minor>.<patch>`，指向实际构建提交。上传一个
@@ -192,7 +203,11 @@ Native/绑定构建、冻结 Host、UEX 自包含发布及最终组包。
    且 `draft` 与 `prerelease` 均为 `false`。
 5. 首次引入更新器的 `v1.13.129` 的说明须注明，`v1.13.128` 及更早版本需要
    手动下载并升级一次。安装带更新器的版本后，后续稳定版本可以在应用内更新。
-6. 更新器改动须使用隔离安装验收。覆盖主程序退出后独立助手继续安装、同一安装目录的
+6. 更新器、启动器或影响升级的发行布局有变化时，用最新公开发行包及该版本自带的原版更新器，
+   在一次性隔离安装中升级到实际交付 ZIP。
+   校验旧版下载的 SHA-256、候选 ZIP 和实际安装文件。保留升级前后版本、ZIP 哈希及验收记录。
+   确认真正启动 `RdcBread` 主窗口，且旧设置、用户文件和其他安装实例可继续使用。
+   更新器改动还须覆盖主程序退出后独立助手继续安装、同一安装目录的
    后台 Host 持有运行库、安装中再次启动、替换后重启和暂存清理。检查其他安装实例和
    用户数据仍可用，并验证遇到外部文件占用时能回滚并重启旧版。
    验证主程序退出后独立进度窗口仍可见，显示当前安装阶段和进度，并保留到新版窗口打开。
@@ -215,3 +230,84 @@ Native/绑定构建、冻结 Host、UEX 自包含发布及最终组包。
   保留已发布标签、Release、成品、回执、其他任务的分支和已有工作区改动。
 - 已发布版本之后的纯规则或说明补充也留在本地等待相应授权。文档补充无需重新打包、
   提升版本、移动标签或覆盖既有成品。交付说明记录实际完成的操作。
+
+## 9. 构建期已知陷阱
+
+以下五条都曾导致「构建显示成功、产物其实是旧的」或「构建直接失败」。逐条检查，不要凭
+"已经跑过构建" 就跳过。
+
+### 9.1 只改 `.md` 不会重新打包 Skill
+
+Skill 是编译进 `replaylab-ai.exe` 的。改了 `.agents/skills/**/*.md` 后，
+`build-dev.ps1` 可能因为只按 `.py` 时间戳判断变化而跳过 freeze，产物里仍是旧 Skill。
+
+强制重跑：
+
+```powershell
+(Get-Item replaylab\src\replaylab_agent\agent_prompts.py).LastWriteTime = Get-Date
+.\build-dev.ps1 -MaxCpu 8
+```
+
+验证方式（必须能搜到你刚写进去的句子）：
+
+```powershell
+.\x64\Development\replaylab\replaylab-ai.exe tools skill-show renderdoc-capture-connect
+```
+
+注意 `skill-show` 只输出 `SKILL.md`，`references/*.md` 不在其中。构建把整个 Skill 文件夹
+一起打包（`$_.FullName + ":.agents/skills/" + $_.Name`），所以 references 一定随行，
+但要用别的方式确认（例如查 `_MEI` 解压目录）。
+
+### 9.2 不要删除 `replaylab\output\.pyinstaller-work`
+
+删了会连带丢失 shader 工具缓存，freeze 会在
+`Independent ReplayLabShaderTools build/cache verification failed` 处失败。
+需要强制重打包时，只删 `replaylab\output\replaylab`。
+
+### 9.3 代理环境变量会打断 Start-Process
+
+.NET Framework 的 `ProcessStartInfo.EnvironmentVariables` 是大小写不敏感的字典。
+进程里同时存在 `NO_PROXY` 和 `no_proxy` 时，任何 `Start-Process` 都会抛
+`An item with the same key has already been added: 'no_proxy'`。
+
+`Build-ReplayLabRuntime.ps1` 和 `Test-FrozenHostLifetime.ps1` 已在初始化时自行清理，
+但**任何自己写的构建脚本**在调用 `Start-Process` 前也要清理：
+
+```powershell
+foreach ($n in @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY')) {
+    try { [Environment]::SetEnvironmentVariable($n, $null, 'Process') } catch {}
+}
+```
+
+### 9.4 文件被占用必须提权
+
+构建前结束这些进程，否则覆盖失败：
+
+```powershell
+foreach ($n in @('replaylab-ai.exe','ReplayLabInternal.exe','BreadMCP.exe','RdcBread.exe')) {
+    taskkill /F /IM $n 2>&1 | Out-Null
+}
+```
+
+报 `Access is denied` 说明它们以更高权限运行，需要提权执行同样的 `taskkill`。
+普通 `Stop-Process` 同样会被拒绝。
+
+### 9.5 产物时间戳必须晚于源文件
+
+```powershell
+Get-Item x64\Development\RdcBread.exe, x64\Development\replaylab\replaylab-ai.exe |
+  Select-Object Name, LastWriteTime
+Get-Item qrenderdoc\Windows\AI\AIAssistant.cpp | Select-Object LastWriteTime
+```
+
+`RdcBread.exe` 必须晚于 `AIAssistant.cpp`，`replaylab-ai.exe` 必须晚于任何改过的 `.py`。
+不满足就是包没更新，不是功能有问题。
+
+### 9.6 行为没变化时的排查顺序
+
+1. 产物时间戳是否晚于源文件（9.5）
+2. `replaylab-ai.exe tools skill-show <id>` 里是否是新文本（9.1）
+3. `%TEMP%\bread-route-debug.log` 是否有新记录（含 `branch=` 与 `allowed=` 字段）
+4. 是否还有旧的 `replaylab-ai.exe` 进程占着文件（9.4）
+
+前三条任意一条不满足，都是包没更新。

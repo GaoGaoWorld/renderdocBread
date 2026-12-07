@@ -383,9 +383,6 @@ namespace Bread.Editor
                 if (effect != null && outputKind != "camera-color")
                 {
                     effectOutput = effect.Execute(camera); route = "bread-effect-graph";
-                    result["effectExecution"] = BreadEffectConfiguration.Snapshot(effect);
-                    result["effectExecution"]["renderExecutionId"] = result["renderExecutionId"];
-                    result["effectExecution"]["executedIterations"] = effect.warmupFrames + 1;
                 }
                 else if (GraphicsSettings.currentRenderPipeline == null) camera.Render();
                 else
@@ -401,8 +398,17 @@ namespace Bread.Editor
                     submit.Invoke(null, new[] { (object)camera, request }); route = "srp-standard-request";
                 }
                 var executed = Bread.BreadCapturePassEvidence.End();
-                if (effect != null && outputKind == "camera-color")
-                    result["effectExecution"] = BreadEffectConfiguration.Snapshot(effect);
+                if (effect != null)
+                {
+                    var execution = BreadEffectConfiguration.Snapshot(effect);
+                    if (effect.CompletedIterations > 0 &&
+                        (effectOutput != null || effect.CompletedCameraRenderId == (string)result["renderExecutionId"]))
+                    {
+                        execution["renderExecutionId"] = result["renderExecutionId"];
+                        execution["executedIterations"] = effect.CompletedIterations;
+                    }
+                    result["effectExecution"] = execution;
+                }
                 var readTarget = effectOutput ?? target;
                 result["cameraOutputObserved"] = outputKind == "camera-color" && readTarget == target;
                 result["readbackSource"] = outputKind == "camera-color" ? "actual-camera-color-target" : "explicit-pass-output";

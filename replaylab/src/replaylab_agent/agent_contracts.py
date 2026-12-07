@@ -56,6 +56,7 @@ class RunRequest:
     skill_name: str = ""
     mcp_executable: Path | None = None
     reasoning_effort: str = ""
+    live_capture_only: bool = False
 
 
 @dataclass(slots=True)

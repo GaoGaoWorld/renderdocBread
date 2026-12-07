@@ -189,7 +189,7 @@ void hideOption(QCommandLineOption &opt)
 static int PrintBreadVersion()
 {
   // i18n-ignore: machine-readable application version and build identifiers.
-  std::string output = std::string("RenderDocBread " BREAD_FULL_VERSION_STRING " (") +
+  std::string output = std::string("RdcBread " BREAD_FULL_VERSION_STRING " (") +
                        RENDERDOC_GetCommitHash() + ")\n";
 #if defined(DISTRIBUTION_VERSION)
   // i18n-ignore: build distribution metadata in the version diagnostic.
@@ -221,7 +221,7 @@ int main(int argc, char *argv[])
 
   if(BreadRelease::InstallationInProgress())
   {
-    qInfo() << "RenderDocBread is applying an update. The installer will restart it.";
+    qInfo() << "RdcBread is applying an update. The installer will restart it.";
     return 0;
   }
 
@@ -230,7 +230,7 @@ int main(int argc, char *argv[])
   // an optimisation
   qputenv("QT_NO_SUBTRACTOPAQUESIBLINGS", lit("1").toUtf8());
 
-  qInfo() << "QRenderDoc initialising.";
+  qInfo() << "QBreadUltra initialising.";
 
   if(IsRunningAsAdmin())
     qInfo() << "Running as administrator";
@@ -299,7 +299,7 @@ int main(int argc, char *argv[])
 
       Catch::Session session;
 
-      session.configData().name = "QRenderDoc";
+      session.configData().name = "QBreadUltra";
       session.configData().shouldDebugBreak = Catch::isDebuggerActive();
 
       ret = session.applyCommandLine(argc, mod_argv);
@@ -364,10 +364,14 @@ int main(int argc, char *argv[])
 
   // Portable releases use a separate UI profile and only the co-located first-party runtime.
   // Existing installations keep their original settings and project identities.
-  if(QFileInfo(QDir(QCoreApplication::applicationDirPath()).filePath(
-         lit("RenderDocBread.portable"))).isFile())    // i18n-ignore: portable package marker
+  const QDir startupAppDir(QCoreApplication::applicationDirPath());
+  const bool isPortableRelease =
+      QFileInfo(startupAppDir.filePath(lit("BreadUltra.portable"))).isFile() ||          // i18n-ignore: portable package marker
+      QFileInfo(startupAppDir.filePath(lit("RenderDocBread.portable"))).isFile() ||      // i18n-ignore: legacy portable package marker
+      QFileInfo(startupAppDir.filePath(lit("RdcBread.portable"))).isFile();              // i18n-ignore: legacy portable package marker
+  if(isPortableRelease)
   {
-    QCoreApplication::setApplicationName(lit("RenderDocBread"));    // i18n-ignore: product brand
+    QCoreApplication::setApplicationName(lit("BreadUltra"));    // i18n-ignore: product brand
     if(qEnvironmentVariableIsEmpty("RENDERDOC_CONFIG_DIR"))
     {
       QString localData;
@@ -378,8 +382,23 @@ int main(int argc, char *argv[])
 #endif
       if(localData.isEmpty())
         localData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-      const QString profile = QDir(localData)
-                                  .filePath(lit("RenderDocBread/ui"));    // i18n-ignore: isolated portable UI profile path
+      const QDir dataDir(localData);
+      const QStringList profilePaths = {
+          lit("BreadUltra/ui"),         // i18n-ignore: isolated portable UI profile path
+          lit("RenderDocBread/ui"),    // i18n-ignore: legacy isolated portable UI profile path
+          lit("BreadUltraBread/ui"),   // i18n-ignore: legacy isolated portable UI profile path
+          lit("RdcBread/ui"),          // i18n-ignore: legacy isolated portable UI profile path
+      };
+      QString profile = dataDir.filePath(profilePaths.front());
+      for(const QString &relative : profilePaths)
+      {
+        const QString candidate = dataDir.filePath(relative);
+        if(QDir(candidate).exists())
+        {
+          profile = candidate;
+          break;
+        }
+      }
       // Qt 5's qputenv uses the narrow MSVC CRT environment. UTF-8 bytes are interpreted in
       // the system code page there, corrupting non-ASCII profile paths. The wide CRT setter
       // preserves the native Windows environment and also synchronizes CRT presence checks.
@@ -398,7 +417,9 @@ int main(int argc, char *argv[])
     QCoreApplication::setLibraryPaths(
         {QDir(QCoreApplication::applicationDirPath()).filePath(lit("qtplugins"))});    // i18n-ignore: fixed bundled Qt plugin path
   }
-  else if(QCoreApplication::applicationName().compare(lit("RenderDocBread"), Qt::CaseInsensitive) == 0)    // i18n-ignore: executable identity
+  else if(QCoreApplication::applicationName().compare(lit("BreadUltra"), Qt::CaseInsensitive) == 0 ||        // i18n-ignore: executable identity
+          QCoreApplication::applicationName().compare(lit("RenderDocBread"), Qt::CaseInsensitive) == 0 ||    // i18n-ignore: legacy executable identity
+          QCoreApplication::applicationName().compare(lit("RdcBread"), Qt::CaseInsensitive) == 0)    // i18n-ignore: legacy executable identity
   {
     // The renamed non-portable executable must keep the existing UI/conversation
     // store. This technical identity is not the displayed application brand.
@@ -406,7 +427,7 @@ int main(int argc, char *argv[])
   }
 
   QCommandLineParser parser;
-  parser.setApplicationDescription(QApplication::translate("qrenderdoc", "RenderDocBread graphics debugger"));
+  parser.setApplicationDescription(QApplication::translate("qrenderdoc", "RdcBread graphics debugger"));
   QCommandLineOption helpOption = parser.addHelpOption();
   QCommandLineOption versionOption = parser.addVersionOption();
 

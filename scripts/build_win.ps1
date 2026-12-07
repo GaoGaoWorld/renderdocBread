@@ -76,7 +76,7 @@ function Copy-ReleaseTree([string]$Source, [string]$Destination) {
     }
 }
 $releaseCore = @('renderdoc.dll', 'system_load.dll', 'renderdoc.json', 'system_load.json',
-    'render_soco_doccmd.exe', 'd3dcompiler_47.dll', 'dbghelp.dll', 'symsrv.dll', 'symsrv.yes')
+    'BreadLaunch.exe', 'd3dcompiler_47.dll', 'dbghelp.dll', 'symsrv.dll', 'symsrv.yes')
 $releaseGUI = @('q_render_soco_doc.exe', 'python36.dll', 'python36.zip', '_ctypes.pyd',
     'Qt5Core.dll', 'Qt5Gui.dll', 'Qt5Network.dll', 'Qt5Svg.dll', 'Qt5Widgets.dll')
 foreach ($releaseArch in @('32', '64')) {
@@ -85,7 +85,7 @@ foreach ($releaseArch in @('32', '64')) {
     foreach ($releaseFile in ($releaseCore + $releaseGUI)) {
         Copy-ReleaseFile (Join-Path $releaseSource $releaseFile) (Join-Path $releaseStage $releaseFile)
     }
-    $releaseShim = if ($releaseArch -eq '64') { 'render_soco_docshim64.dll' } else { 'render_soco_docshim32.dll' }
+    $releaseShim = if ($releaseArch -eq '64') { 'BreadShim64.dll' } else { 'BreadShim32.dll' }
     Copy-ReleaseFile (Join-Path $releaseSource $releaseShim) (Join-Path $releaseStage $releaseShim)
     Copy-ReleaseTree (Join-Path $releaseSource 'qtplugins') (Join-Path $releaseStage 'qtplugins')
     # pymodules also contains PDBs and import libraries; ship the modules alone.
@@ -108,7 +108,7 @@ foreach ($releaseArch in @('32', '64')) {
     Copy-ReleaseFile (Join-Path $releaseRoot 'LICENSE.md') (Join-Path $releaseStage 'LICENSE.md')
 }
 $release64 = Join-Path $releaseRoot 'dist\Release64'
-foreach ($releaseFile in ($releaseCore + @('render_soco_docshim32.dll', 'D3D12\D3D12Core.dll'))) {
+foreach ($releaseFile in ($releaseCore + @('BreadShim32.dll', 'D3D12\D3D12Core.dll'))) {
     Copy-ReleaseFile (Join-Path $releaseRoot "dist\Release32\$releaseFile") (Join-Path $release64 "x86\$releaseFile")
 }
 $releaseAndroid = @()
@@ -117,7 +117,7 @@ foreach ($releaseABI in @('arm32', 'arm64')) {
     Copy-ReleaseFile $releaseAPK (Join-Path $release64 "plugins\android\org.renderdoc.renderdoccmd.$releaseABI.apk")
     $releaseAndroid += @{ abi = $releaseABI; rebuilt = $false; sha256 = (Get-ReleaseHash $releaseAPK) }
 }
-foreach ($releaseCLIPath in @('render_soco_doccmd.exe', 'x86\render_soco_doccmd.exe')) {
+foreach ($releaseCLIPath in @('BreadLaunch.exe', 'x86\BreadLaunch.exe')) {
     $releaseCLI = & (Join-Path $release64 $releaseCLIPath) version 2>&1 | Out-String
     if ($LASTEXITCODE -or -not $releaseCLI.Contains($releaseCommit) -or -not $releaseCLI.Contains($releaseVersion)) {
         throw "Packaged CLI $releaseCLIPath does not match source $releaseCommit : $releaseCLI"

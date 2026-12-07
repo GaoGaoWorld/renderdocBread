@@ -80,7 +80,7 @@ ApiMonitorWindow::ApiMonitorWindow(ICaptureContext &ctx, QWidget *parent)
       "#   on_copy_buf, on_copy_res, on_barrier, on_create_resource,\n"
       "#   on_create_buffer, on_create_texture1d, on_create_texture2d, on_create_texture3d\n"
       "# Use monitor.log(msg) to send messages to this window.\n"
-      "# Use monitor.trigger_capture(n) to trigger a RenderDoc capture.\n"
+      "# Use monitor.trigger_capture(n) to trigger a BreadUltra capture.\n"
       "\n"
       "import monitor\n"
       "\n");

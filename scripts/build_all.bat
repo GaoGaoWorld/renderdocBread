@@ -102,7 +102,7 @@ if exist build-android-arm64\bin\org.renderdoc.renderdoccmd.arm64.apk (
 
 :: Bundle x86 core files into x64 package
 mkdir dist\Release64\x86
-for %%f in (d3dcompiler_47.dll renderdoc.dll renderdoc.json render_soco_docshim32.dll render_soco_doccmd.exe system_load.dll system_load.json dbghelp.dll symsrv.dll symsrv.yes) do (
+for %%f in (d3dcompiler_47.dll renderdoc.dll renderdoc.json BreadShim32.dll BreadLaunch.exe system_load.dll system_load.json dbghelp.dll symsrv.dll symsrv.yes) do (
     if exist "dist\Release32\%%f" copy /y "dist\Release32\%%f" dist\Release64\x86\ >nul
 )
 :: Bundle x86 D3D12 Agility SDK into x64 package

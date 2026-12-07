@@ -8,9 +8,26 @@
   "versioning": {
     "scheme": "renderdoc-extension/v1",
     "upstreamHeader": "renderdoc/api/replay/version.h",
-    "extensionRevision": 145,
+    "extensionRevision": 146,
     "revisionPolicy": "monotonic",
     "displayPrefix": "v"
+  },
+  "portableLayout": {
+    "archiveRoot": "RenderDocBread",
+    "manifestFile": "RenderDocBread.manifest.json",
+    "portableMarker": "RenderDocBread.portable",
+    "launcherExecutable": "RenderDocBread.exe",
+    "launcherProject": "util/launcher/RenderDocBreadLauncher.vcxproj",
+    "mainExecutable": "RdcBread.exe",
+    "mainExecutableLabel": "RdcBread",
+    "windowsUacExecutionLevel": "requireAdministrator",
+    "launcherInstanceSmokeCount": 2,
+    "defaultProfileDirectory": "BreadUltra/ui",
+    "legacyProfileDirectories": ["RenderDocBread/ui", "BreadUltraBread/ui", "RdcBread/ui"],
+    "legacyCoreAlias": {
+      "path": "renderdoc.dll",
+      "source": "BreadCore.dll"
+    }
   },
   "autoUpdate": {
     "repository": "Straw1997/renderdocBread",
@@ -30,14 +47,60 @@
     "latest": true,
     "firstSupportedVersion": "1.13.129"
   },
+  "releaseWorkflow": {
+    "readBeforeRelease": [
+      "AGENTS.md",
+      "CLAUDE.md",
+      "replaylab/packaging/RELEASE_REQUIREMENTS.md",
+      "replaylab/packaging/README.md",
+      "replaylab/dependencies/README.md"
+    ],
+    "preflight": "replaylab/packaging/release_policy.py",
+    "buildEntryPoint": "replaylab/packaging/Build-BreadUltra.ps1",
+    "archiveVerifier": "replaylab/packaging/verify_release_archive.py",
+    "relocationVerifier": "replaylab/packaging/verify_compact_release.py",
+    "updaterRegressionTests": "replaylab/packaging/tests/test_bread_updater.py",
+    "defaultProfile": "standard",
+    "requireExplicitApprovalFor": [
+      "commit", "push", "open_pull_request", "merge", "delete_branch",
+      "build_release_package", "tag", "upload", "publish"
+    ],
+    "requireExplicitSelectionForReducedProfile": true,
+    "publicReleaseRequiresCleanReleaseCommitOnDefaultBranch": true,
+    "preservePublishedTagsAndAssets": true,
+    "treatExistingApplicationAsReadOnly": true,
+    "requiredArtifactChecks": [
+      "source_and_binary_versions", "sealed_dependencies", "complete_translations",
+      "matched_native_bindings", "frozen_runtime_source_and_file_hashes",
+      "standard_feature_inventory", "shader_toolchain", "privacy_and_relative_paths",
+      "main_executable_identity", "embedded_windows_uac_manifests",
+      "launcher_opens_multiple_elevated_main_instances",
+      "relocated_startup_and_portable_profiles", "final_zip_members_and_sha256"
+    ],
+    "requiredUpdateChecksWhenChanged": [
+      "previous_public_release_installs_candidate",
+      "launcher_starts_main_executable_and_reports_ready_to_previous_updater",
+      "update_restart_preserves_user_data_and_cleans_staging",
+      "update_failure_rolls_back"
+    ],
+    "requiredPublicReleaseChecks": [
+      "verify_origin_default_branch_commit_and_tag",
+      "previous_public_release_installs_candidate",
+      "verify_draft_asset_names_sizes_and_sha256",
+      "verify_latest_stable_release_and_assets"
+    ]
+  },
   "requiredFiles": [
     "RenderDocBread.exe",
+    "RdcBread.exe",
+    "RenderDocBread.portable",
     "renderdoc.dll",
-    "system_load.dll",
-    "renderdoc.json",
-    "system_load.json",
-    "render_soco_doccmd.exe",
-    "render_soco_docshim64.dll",
+    "BreadCore.dll",
+    "BreadCapture.dll",
+    "BreadCore.json",
+    "BreadCapture.json",
+    "BreadLaunch.exe",
+    "BreadShim64.dll",
     "d3dcompiler_47.dll",
     "Qt5Core.dll",
     "Qt5Gui.dll",
@@ -102,12 +165,12 @@
     "replaylab/tools/unity-mcp/runtime/python312._pth"
   ],
   "rootFiles": [
-    "renderdoc.dll",
-    "system_load.dll",
-    "renderdoc.json",
-    "system_load.json",
-    "render_soco_doccmd.exe",
-    "render_soco_docshim64.dll",
+    "BreadCore.dll",
+    "BreadCapture.dll",
+    "BreadCore.json",
+    "BreadCapture.json",
+    "BreadLaunch.exe",
+    "BreadShim64.dll",
     "d3dcompiler_47.dll",
     "Qt5Core.dll",
     "Qt5Gui.dll",

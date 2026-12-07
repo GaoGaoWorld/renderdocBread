@@ -36,7 +36,7 @@ foreach($directory in @($buildOutput,$buildBin,$buildTemp)) {
 $receiptPath = Join-Path $buildOutput "build-$Label-receipt.json"
 if(Test-Path -LiteralPath $receiptPath) { throw "Receipt already exists; use a fresh label: $receiptPath" }
 $buildGuardNames = @('MSBuild.exe','q_render_soco_doc.exe','qrenderdoc.exe',
-  'render_soco_doccmd.exe','renderdoccmd.exe','eid_replay_python.exe')
+  'BreadLaunch.exe','renderdoccmd.exe','eid_replay_python.exe')
 $processSnapshot = @(Get-CimInstance Win32_Process)
 $conflicts = @($processSnapshot | Where-Object { $_.Name -in $buildGuardNames })
 $ignoredIdleWorkers = @()
@@ -188,7 +188,7 @@ try {
   $receipt.sourceStable = ($beforeText -ceq $afterText)
   if(-not $receipt.sourceStable) { throw 'Build source changed during baseline compilation; rebuild using a fresh label.' }
   $receipt.binaries = @()
-  $binaryPaths = @('renderdoc.dll','system_load.dll','pymodules/renderdoc.pyd','render_soco_doccmd.exe','eid_replay_python.exe','python36.dll','python36.zip','d3dcompiler_47.dll')
+  $binaryPaths = @('renderdoc.dll','system_load.dll','pymodules/renderdoc.pyd','BreadLaunch.exe','eid_replay_python.exe','python36.dll','python36.zip','d3dcompiler_47.dll')
   if($IncludeGui) {
     $binaryPaths += @('q_render_soco_doc.exe','Qt5Core.dll','Qt5Gui.dll','Qt5Widgets.dll',
       'Qt5Network.dll','Qt5Svg.dll','shiboken2.dll','PySide2/pyside2.dll',

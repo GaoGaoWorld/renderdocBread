@@ -35,6 +35,7 @@ namespace Bread
         private static readonly List<BreadPassObservation> observations = new List<BreadPassObservation>();
         private static readonly Dictionary<string, RenderTexture> outputs = new Dictionary<string, RenderTexture>();
         public static void Begin(Camera target) { camera = target; CurrentRenderId = Guid.NewGuid().ToString("N"); observations.Clear(); outputs.Clear(); }
+        internal static string ActiveRenderId(Camera target) => camera != null && target == camera ? CurrentRenderId : null;
         public static void Record(string passId, Camera target, string implementationAsset,
                                   string[] reads, string[] writes, RenderTexture output,
                                   string kind = "", string entryPoint = "", string insertionPoint = "", string outputVersion = "", string globalTextureName = "")

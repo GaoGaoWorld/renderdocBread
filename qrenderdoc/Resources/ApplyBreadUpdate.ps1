@@ -11,18 +11,17 @@ $ErrorActionPreference = 'Stop'
 $stage = [IO.Path]::GetFullPath($PSScriptRoot)
 $app = [IO.Path]::GetDirectoryName($stage)
 $restartDirectory = (Get-Location).ProviderPath
-$exe = Join-Path $app 'RenderDocBread.exe'
+$packageProducts = @('RenderDocBread', 'BreadUltra')
+$oldExe = $null
 $archivePath = Join-Path $stage 'update.zip'
 $payload = Join-Path $stage 'payload'
 $backup = Join-Path $stage 'backup'
 $log = Join-Path $stage 'update-error.txt'
-$manifestName = 'RenderDocBread.manifest.json'
-$zipPrefix = 'RenderDocBread/'
 $progress = $null
 $progressPercent = 0
 $progressLabels = @{
-    title = 'Installing RenderDocBread update'
-    waiting = 'Waiting for RenderDocBread to close...'
+    title = 'Installing BreadUltra update'
+    waiting = 'Waiting for BreadUltra to close...'
     verify = 'Verifying the downloaded package...'
     extract = 'Extracting and verifying update files...'
     close = 'Closing background processes...'
@@ -155,11 +154,11 @@ function Wait-ApplicationWindow([Diagnostics.Process]$process) {
     if ($NoProgressWindow) { return }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        if ($process.WaitForExit(150)) { throw "RenderDocBread exited during restart ($($process.ExitCode))." }
+        if ($process.WaitForExit(150)) { throw "BreadUltra exited during restart ($($process.ExitCode))." }
         $process.Refresh()
         if ($process.MainWindowHandle -ne [IntPtr]::Zero) { return }
     } while ($timer.Elapsed.TotalSeconds -lt 90)
-    throw 'RenderDocBread did not open a window before the restart timeout.'
+    throw 'BreadUltra did not open a window before the restart timeout.'
 }
 
 function Assert-RegularPath([string]$path) {
@@ -185,25 +184,34 @@ function Resolve-PackagePath([string]$root, [string]$relative) {
     return $root
 }
 
-function Read-Manifest([string]$path, [version]$version) {
+function Read-Manifest([string]$path, [version]$version, [string]$product) {
     $manifest = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($manifest.schema -cne 'renderdocbread-release/v1' -or
-        $manifest.product -cne 'RenderDocBread' -or $manifest.platform -cne 'windows-x64' -or
+        $manifest.product -cne $product -or $manifest.platform -cne 'windows-x64' -or
         $manifest.profile -cne 'standard' -or $manifest.breadVersion -cne $version.ToString()) {
         throw "Unexpected package manifest: $path"
     }
     $files = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($record in $manifest.files) {
-        if (!$record.path -or $record.path -eq $manifestName -or $record.sha256 -notmatch '^[a-f0-9]{64}$' -or
+        if (!$record.path -or $record.path -in @('RenderDocBread.manifest.json', 'BreadUltra.manifest.json') -or
+            $record.sha256 -notmatch '^[a-f0-9]{64}$' -or
             $record.size -lt 0) {
             throw "Invalid package manifest record: $($record.path)"
         }
         $files.Add([string]$record.path, $record)
     }
-    foreach ($required in @('RenderDocBread.exe', 'RenderDocBread.portable', 'renderdoc.dll')) {
+    foreach ($required in @("$product.exe", "$product.portable")) {
         if (!$files.ContainsKey($required)) { throw "Missing package file: $required" }
     }
-    return ,$files
+    if (!$files.ContainsKey('BreadCore.dll') -and !$files.ContainsKey('renderdoc.dll')) {
+        throw 'Missing package file: BreadCore.dll'
+    }
+    $gui = "$product.exe"
+    if ($product -ceq 'RenderDocBread' -and $files.ContainsKey('RdcBread.exe')) {
+        # The launcher hands off to the GUI. Wait on the GUI process after an update.
+        $gui = 'RdcBread.exe'
+    }
+    return @{ Files = $files; ManifestName = "$product.manifest.json"; Launcher = "$product.exe"; Gui = $gui }
 }
 
 function Get-StreamHash([IO.Stream]$stream) {
@@ -232,7 +240,7 @@ function Get-InstallProcesses {
     foreach ($process in Get-Process) {
         try {
             $image = $process.Path
-            if (!$image -and $process.ProcessName -in @('RenderDocBread', 'BreadMCP',
+            if (!$image -and $process.ProcessName -in @('RenderDocBread', 'RdcBread', 'BreadUltra', 'BreadMCP',
                 'ReplayLabInternal', 'replaylab-ai', 'ReplayLabShaderTools')) {
                 $image = [BreadUpdateProcess]::ImagePath($process.Id)
             }
@@ -250,13 +258,13 @@ function Close-InstallProcesses {
     $workers = @('replaylab\BreadMCP.exe', 'replaylab\ReplayLabInternal.exe',
                  'replaylab\replaylab-ai.exe', 'replaylab\ReplayLabShaderTools.exe')
     $running = @(Get-InstallProcesses)
-    foreach ($entry in $running | Where-Object { $_.Image -eq $exe }) {
+    foreach ($entry in $running | Where-Object { $_.Image -in @($oldExe, $oldLauncher) }) {
         $process = $entry.Process
         if ($process.HasExited) { continue }
         if ($entry.SameSession -and $process.CloseMainWindow() -and $process.WaitForExit(30000)) {
             continue
         }
-        if (!$process.HasExited) { throw "Close this RenderDocBread window to install the update: $($entry.Image) (PID $($process.Id))" }
+        if (!$process.HasExited) { throw "Close this BreadUltra window to install the update: $($entry.Image) (PID $($process.Id))" }
     }
     foreach ($entry in Get-InstallProcesses) {
         $process = $entry.Process
@@ -322,11 +330,16 @@ function Expand-Update {
         $zip = [IO.Compression.ZipArchive]::new($stream, 'Read')
         try {
             [void][IO.Directory]::CreateDirectory($payload)
+            $products = @($packageProducts | Where-Object { $zip.GetEntry("$_/$_.manifest.json") })
+            if ($products.Count -ne 1) { throw 'The release ZIP must have one supported package manifest.' }
+            $product = $products[0]
+            $manifestName = "$product.manifest.json"
+            $zipPrefix = "$product/"
             $path = Join-Path $payload $manifestName
             $entry = $zip.GetEntry($zipPrefix + $manifestName)
-            if (!$entry) { throw 'The release ZIP is missing the package manifest.' }
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path)
-            $files = Read-Manifest $path $TargetVersion
+            $package = Read-Manifest $path $TargetVersion $product
+            $files = $package.Files
             $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($entry in $zip.Entries) {
                 if (!$entry.FullName.StartsWith($zipPrefix, [StringComparison]::Ordinal)) {
@@ -349,7 +362,7 @@ function Expand-Update {
                 }
             }
             if ($seen.Count -ne $files.Count + 1) { throw 'The release ZIP is incomplete.' }
-            return ,$files
+            return $package
         } finally {
             $zip.Dispose()
         }
@@ -370,7 +383,6 @@ try {
     Assert-RegularPath $stage
     Assert-RegularPath $app
     $validStage = $true
-    Assert-RegularPath $exe
 
     # Hold the startup gate through validation, rollback and failure cleanup.
     $lockPath = Resolve-PackagePath $app '.bread-update.lock'
@@ -419,14 +431,24 @@ public static class BreadUpdateProcess {
     }
 }
 '@
+    $products = @($packageProducts | Where-Object {
+        [IO.File]::Exists((Resolve-PackagePath $app "$_.manifest.json"))
+    })
+    if ($products.Count -ne 1) { throw 'The installation must have one supported package manifest.' }
+    $oldProduct = $products[0]
+    $oldPackage = Read-Manifest (Resolve-PackagePath $app "$oldProduct.manifest.json") $InstalledVersion $oldProduct
+    $old = $oldPackage.Files
+    $oldExe = Resolve-PackagePath $app $oldPackage.Gui
+    $oldLauncher = Resolve-PackagePath $app $oldPackage.Launcher
     $parent = Get-Process -Id $ParentProcessId -ErrorAction SilentlyContinue
-    if ($parent -and [BreadUpdateProcess]::ImagePath($ParentProcessId) -eq $exe -and !$parent.WaitForExit(60000)) {
-        throw 'RenderDocBread did not exit before the update timeout.'
+    if ($parent -and [BreadUpdateProcess]::ImagePath($ParentProcessId) -in @($oldExe, $oldLauncher) -and
+        !$parent.WaitForExit(60000)) {
+        throw 'BreadUltra did not exit before the update timeout.'
     }
-    $oldManifest = Resolve-PackagePath $app $manifestName
-    $old = Read-Manifest $oldManifest $InstalledVersion
     if ($TargetVersion -le $InstalledVersion) { throw 'The update must be a newer release.' }
-    $new = Expand-Update
+    $newPackage = Expand-Update
+    $new = $newPackage.Files
+    $newExe = Resolve-PackagePath $app $newPackage.Gui
     Show-UpdateProgress 'close' 55
     Close-InstallProcesses
 
@@ -466,7 +488,10 @@ public static class BreadUpdateProcess {
     Show-UpdateProgress 'close' 75
     Close-InstallProcesses
     # Record the new version only after the entire payload has been installed.
-    $replace.Add($manifestName)
+    if ($oldPackage.ManifestName -cne $newPackage.ManifestName) {
+        $remove.Add($oldPackage.ManifestName)
+    }
+    $replace.Add($newPackage.ManifestName)
     $totalMoves = $remove.Count + $replace.Count
     $moved = 0
     Show-UpdateProgress 'replace' 75
@@ -522,16 +547,16 @@ try {
     if (![IO.Directory]::Exists($restartDirectory)) { $restartDirectory = $app }
     if (!$failed) {
         Show-UpdateProgress 'restart' 96
-        $newApp = Start-Process -FilePath $exe -WorkingDirectory $restartDirectory -PassThru
+        $newApp = Start-Process -FilePath $newExe -WorkingDirectory $restartDirectory -PassThru
         Wait-ApplicationWindow $newApp
         Show-UpdateProgress 'clean' 99
         # Qt preserves the read-only resource permissions when it copies this script.
         Remove-UpdateDirectory $stage
         exit 0
     }
-    if (!(Get-InstallProcesses | Where-Object { $_.Image -eq $exe })) {
+    if ($oldExe -and !(Get-InstallProcesses | Where-Object { $_.Image -eq $oldExe })) {
         Show-UpdateProgress 'restore' 96
-        $previousApp = Start-Process -FilePath $exe -WorkingDirectory $restartDirectory -PassThru `
+        $previousApp = Start-Process -FilePath $oldExe -WorkingDirectory $restartDirectory -PassThru `
             -ArgumentList @('--updatefailed', ('"{0}"' -f $log))
         Wait-ApplicationWindow $previousApp
     }

@@ -43,6 +43,8 @@ namespace Bread
         public BreadCaptureBindings parameters;
         [NonSerialized] public string lastError;
         [NonSerialized] public bool uploadsVerified;
+        public string CompletedCameraRenderId { get; private set; }
+        public int CompletedIterations { get; private set; }
         private readonly Dictionary<string, RenderTexture> textures = new Dictionary<string, RenderTexture>();
 
         public RenderTexture Resource(string name)
@@ -54,14 +56,24 @@ namespace Bread
         { Camera.onPostRender -= RenderBuiltin; UnityEngine.Rendering.RenderPipelineManager.endCameraRendering -= RenderSrp; Release(); }
         private void OnDestroy() { Release(); }
         private void RenderBuiltin(Camera camera)
-        { if (UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline == null) RenderCamera(camera); }
-        private void RenderSrp(UnityEngine.Rendering.ScriptableRenderContext context, Camera camera) { RenderCamera(camera); }
-        private void RenderCamera(Camera camera)
+        {
+            if (camera == null || UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null) return;
+            // HDR and image effects may resolve the active intermediate to targetTexture after this callback.
+            RenderCamera(camera, camera.activeTexture != null ? camera.activeTexture : camera.targetTexture);
+        }
+        private void RenderSrp(UnityEngine.Rendering.ScriptableRenderContext context, Camera camera)
+        { if (camera != null) RenderCamera(camera, camera.targetTexture); }
+        private void RenderCamera(Camera camera, RenderTexture destination)
         {
             if (!runInCamera || camera == null || camera != targetCamera || !isActiveAndEnabled) return;
             var previous = RenderTexture.active; bool previousSrgb = GL.sRGBWrite;
-            try { var image = Execute(camera); GL.sRGBWrite = QualitySettings.activeColorSpace == ColorSpace.Linear;
-                Graphics.Blit(image, camera.targetTexture); }
+            try
+            {
+                var image = Execute(camera);
+                GL.sRGBWrite = QualitySettings.activeColorSpace == ColorSpace.Linear;
+                Graphics.Blit(image, destination);
+                CompletedCameraRenderId = BreadCapturePassEvidence.ActiveRenderId(camera);
+            }
             catch (Exception error) { lastError = error.Message; }
             finally { RenderTexture.active = previous; GL.sRGBWrite = previousSrgb; }
         }
@@ -121,6 +133,8 @@ namespace Bread
 
         public RenderTexture Execute(Camera camera)
         {
+            CompletedCameraRenderId = null;
+            CompletedIterations = 0;
             Release(); PrepareUploads(true);
             if (lastError != null) throw new InvalidOperationException(lastError);
             if (resources.Length < 1 || resources.Length > 128 || passes.Length < 1 || passes.Length > 128 || warmupFrames < 0 || warmupFrames > 64)
@@ -145,6 +159,7 @@ namespace Bread
                     else if (descriptor.initializationKind == "clear") { RenderTexture.active = texture; GL.Clear(false, true, descriptor.initialValue); }
                     else throw new ArgumentException("Effect initialization must be explicit.");
                 }
+                int executedIterations = 0;
                 for (int frame = 0; frame <= warmupFrames; frame++)
                 {
                     foreach (var pass in passes)
@@ -180,8 +195,11 @@ namespace Bread
                     }
                     if (frame < warmupFrames) foreach (var descriptor in resources)
                         if (!String.IsNullOrEmpty(descriptor.historyFrom)) Graphics.CopyTexture(Resource(descriptor.historyFrom), Resource(descriptor.name));
+                    executedIterations++;
                 }
-                return Resource(output);
+                var result = Resource(output);
+                CompletedIterations = executedIterations;
+                return result;
             }
             finally { RenderTexture.active = previous; GL.sRGBWrite = previousSrgb; }
         }

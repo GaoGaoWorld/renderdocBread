@@ -205,7 +205,7 @@
       <item row="5" column="0">
        <widget class="QLabel" name="customDllLabel">
         <property name="toolTip">
-         <string>Custom DLL to inject instead of the default. Leave empty to use default (system_load.dll)</string>
+         <string>Custom DLL to inject instead of the default. Leave empty to use default (BreadCapture.dll)</string>
         </property>
         <property name="text">
          <string>Custom Inject DLL</string>
@@ -221,10 +221,10 @@
          </size>
         </property>
         <property name="toolTip">
-         <string>Custom DLL to inject instead of the default. Leave empty to use default (system_load.dll)</string>
+         <string>Custom DLL to inject instead of the default. Leave empty to use default (BreadCapture.dll)</string>
         </property>
         <property name="placeholderText">
-         <string>system_load.dll (default)</string>
+         <string>BreadCapture.dll (default)</string>
         </property>
        </widget>
       </item>
@@ -922,6 +922,38 @@
         </property>
         <property name="text">
          <string>Load Last Settings</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QPushButton" name="savedProfiles">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="toolTip">
+         <string>View, load, or delete saved per-game injection profiles from live_capture_profiles.json</string>
+        </property>
+        <property name="text">
+         <string>Saved Profiles...</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QPushButton" name="checkEnvironment">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="toolTip">
+         <string>Scan for UAC elevation mismatch, conflicting overlays, Vulkan implicit layers, and local proxy DLLs</string>
+        </property>
+        <property name="text">
+         <string>Check Environment</string>
         </property>
        </widget>
       </item>

@@ -38,8 +38,9 @@ def test_portable_provider_uses_relative_bundle_without_runtime_install(tmp_path
     assert not (tmp_path / "empty-cache").exists()
 
 
-def test_portable_provider_does_not_download_when_its_bundle_is_missing(tmp_path, monkeypatch):
-    write(tmp_path / "RenderDocBread.portable", "portable")
+@pytest.mark.parametrize("portable_marker", ["RenderDocBread.portable", "BreadUltra.portable"])
+def test_portable_provider_does_not_download_when_its_bundle_is_missing(tmp_path, monkeypatch, portable_marker):
+    write(tmp_path / portable_marker, "portable")
     monkeypatch.setattr(unity.sys, "frozen", True, raising=False)
     monkeypatch.setattr(unity.sys, "executable", str(tmp_path / "replaylab/BreadMCP.exe"))
     with pytest.raises(unity.UnityIntegrationError) as error:

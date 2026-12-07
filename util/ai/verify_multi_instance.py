@@ -48,7 +48,7 @@ def main():
             # Suppress first-run tips/update dialogs before the UI script runs.
             config = {"rdocConfigData":1,"UILanguage":"en_US","Analytics_TotalOptOut":True,
                       "CheckUpdate_AllowChecks":False,"Tips_HasSeenFirst":True}
-            for folder in (work/"ui",work/"local/RenderDocBread/ui"):
+            for folder in (work/"ui",work/"local/BreadUltra/ui"):
                 folder.mkdir(parents=True,exist_ok=True)
                 (folder/"UI.config").write_text(json.dumps(config),encoding="utf-8")
             script=work/"observe.py"

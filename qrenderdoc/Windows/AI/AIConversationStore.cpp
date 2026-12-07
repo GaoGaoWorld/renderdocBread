@@ -96,12 +96,25 @@ QString AIConversationStore::StoragePathForCapture(const QString &capturePath)
 {
   const QString normalised = NormalizedCapturePath(capturePath);
   const QString directory = storageDirectory();
-  if(normalised.isEmpty() || directory.isEmpty())
+  if(directory.isEmpty())
     return QString();
+
+  // A conversation that belongs to no capture is not a conversation nobody owns: the operator
+  // starts it before loading anything, and expects to find it later whichever capture they open.
+  // Give that case a fixed store instead of dropping the history on the floor.
+  if(normalised.isEmpty())
+    // i18n-ignore: fixed store file name, never shown to users.
+    return QDir(directory).filePath(QStringLiteral("global.json"));
 
   const QByteArray digest =
       QCryptographicHash::hash(normalised.toUtf8(), QCryptographicHash::Sha256).toHex();
   return QDir(directory).filePath(QString::fromLatin1(digest) + QStringLiteral(".json"));
+}
+
+
+QString AIConversationStore::GlobalStoragePath()
+{
+  return StoragePathForCapture(QString());
 }
 
 static bool readConversationStore(const QString &normalised, const QString &storePath,
@@ -226,14 +239,17 @@ bool AIConversationStore::Load(const QString &capturePath, QByteArray *payload, 
   const QString local = QString::fromWCharArray(_wgetenv(L"LOCALAPPDATA"));
   if(!roaming.isEmpty())
     for(const QString &app : {QStringLiteral("q_render_soco_doc"), QStringLiteral("qrenderdoc"),
-                             QStringLiteral("RenderDocBread")})
+                             QStringLiteral("BreadUltra"), QStringLiteral("BreadUltra")})
       roots << QDir(roaming).filePath(app + QStringLiteral("/ReplayLab/conversations"));
   if(!local.isEmpty())
-    roots << QDir(local).filePath(QStringLiteral("RenderDocBread/ui/ReplayLab/conversations"));
+  {
+    roots << QDir(local).filePath(QStringLiteral("BreadUltra/ui/ReplayLab/conversations"));
+    roots << QDir(local).filePath(QStringLiteral("BreadUltra/ui/ReplayLab/conversations"));
+  }
 #else
   const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
   for(const QString &app : {QStringLiteral("q_render_soco_doc"), QStringLiteral("qrenderdoc"),
-                           QStringLiteral("RenderDocBread")})
+                           QStringLiteral("BreadUltra"), QStringLiteral("BreadUltra")})
     roots << QDir(config).filePath(app + QStringLiteral("/ReplayLab/conversations"));
 #endif
 #if defined(Q_OS_WIN)

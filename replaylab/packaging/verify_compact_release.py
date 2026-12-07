@@ -6,7 +6,9 @@ import tempfile
 import zipfile
 from build_fs import logical_path, temporary_directory
 
-from package_portable import audit, digest, read_json, smoke, verify_compilers
+from package_portable import RELEASE_MANIFEST, RELEASE_ROOT, audit, digest, read_json, smoke, verify_compilers
+from release_policy import load_policy
+from verify_release_archive import verify_archive
 from version_policy import validate_runtime_version
 
 
@@ -19,21 +21,24 @@ def main():
     archive = Path(receipt["archive"])
     if digest(archive) != receipt["sha256"]:
         raise ValueError("Release checksum differs")
+    config = load_policy()
     with temporary_directory(prefix="Bread-portable-relocated-") as temporary:
         stage = Path(temporary) / "便携测试"
         stage.mkdir()
         with zipfile.ZipFile(archive) as package:
+            manifest = json.loads(package.read(f"{RELEASE_ROOT}/{RELEASE_MANIFEST}"))
+            if manifest.get("profile") == config["autoUpdate"]["profile"]:
+                verify_archive(archive, config)
             for member in package.infolist():
                 target = (stage / member.filename).resolve()
                 if not target.is_relative_to(stage.resolve()):
                     raise ValueError("Release member escapes its root")
             package.extractall(stage)
-        root = stage / "RenderDocBread"
-        manifest = read_json(root / "RenderDocBread.manifest.json")
+        root = stage / RELEASE_ROOT
         identity = validate_runtime_version(manifest.get("breadVersion"))
         if manifest.get("versioning") != identity:
             raise ValueError("Release provenance differs from the configured version policy")
-        audit(root, read_json(Path(__file__).with_name("RenderDocBread.package.json")))
+        audit(root, config)
         print("Relocated release audit passed", flush=True)
         verify_compilers(root)
         print("Relocated compiler capability checks passed", flush=True)

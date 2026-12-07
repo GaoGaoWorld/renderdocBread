@@ -15,6 +15,7 @@ import shutil
 import tempfile
 import zipfile
 
+from package_portable import RELEASE_MANIFEST, RELEASE_ROOT
 from prepare_capabilities_bundle import verify, verify_public_skill_inventory
 
 
@@ -33,20 +34,20 @@ def finalize(base: Path, capabilities: Path | None, output: Path, runtime: Path 
         raise ValueError("Finalization requires a new archive path")
     if digest(base) != base.with_suffix(".zip.sha256").read_text().split()[0]:
         raise ValueError("Base archive checksum differs")
+    prefix = RELEASE_ROOT + "/"
+    capsule = "replaylab/tools/capabilities/"
     if capabilities is None:
         # A release whose complete archive checksum was just verified already
         # owns these exact dependencies. Runtime-only updates need no external
         # capability tree, copy, or repeated per-file filesystem scan.
         with zipfile.ZipFile(base) as previous_archive:
-            source = json.loads(previous_archive.read("RenderDocBread/replaylab/tools/capabilities/bread-capabilities.json"))
+            source = json.loads(previous_archive.read(prefix + capsule + "bread-capabilities.json"))
         verify_public_skill_inventory(source)
     else:
         source = verify(capabilities, public=True)
     source = {**source, "files": [record for record in source["files"]
                                   if not record["path"].startswith(("python/Scripts/", "browsers/.links/"))],
               "excludedBuildOnly": ["python/Scripts/", "browsers/.links/"]}
-    prefix = "RenderDocBread/"
-    capsule = "replaylab/tools/capabilities/"
     additions = {}
     owned_prefixes = []
     if first_party_source is not None:
@@ -66,7 +67,7 @@ def finalize(base: Path, capabilities: Path | None, output: Path, runtime: Path 
                 owned_prefixes.append(destination + "/")
             additions.update({path.relative_to(staging).as_posix(): path.read_bytes() for path in release_files(staging)})
     with zipfile.ZipFile(base) as old:
-        manifest = json.loads(old.read(prefix + "RenderDocBread.manifest.json"))
+        manifest = json.loads(old.read(prefix + RELEASE_MANIFEST))
         previous = json.loads(old.read(prefix + capsule + "bread-capabilities.json"))
         verify_public_skill_inventory(previous)
         records = {record["path"]: record for record in manifest["files"]}
@@ -104,7 +105,7 @@ def finalize(base: Path, capabilities: Path | None, output: Path, runtime: Path 
         records[path] = {"path": path, "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
     manifest["files"] = sorted(records.values(), key=lambda record: record["path"])
     manifest["createdUtc"] = datetime.now(timezone.utc).isoformat()
-    additions["RenderDocBread.manifest.json"] = encoded(manifest)
+    additions[RELEASE_MANIFEST] = encoded(manifest)
     shutil.copyfile(base, output)
     if digest(output) != digest(base):
         raise ValueError("Base archive copy differs")
@@ -117,7 +118,7 @@ def finalize(base: Path, capabilities: Path | None, output: Path, runtime: Path 
         for path, payload in additions.items():
             result.writestr(prefix + path, payload)
     with zipfile.ZipFile(output) as result:
-        expected = {prefix + path for path in records} | {prefix + "RenderDocBread.manifest.json"}
+        expected = {prefix + path for path in records} | {prefix + RELEASE_MANIFEST}
         if set(result.namelist()) != expected or len(result.namelist()) != len(expected):
             raise ValueError("Final archive inventory differs")
         for path, payload in additions.items():

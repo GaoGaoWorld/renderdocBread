@@ -6729,7 +6729,7 @@ void WrappedOpenGL::ReplayLog(uint32_t startEventID, uint32_t endEventID, Replay
     m_Replay->ResetCheckpointBufferLineage();
     m_Replay->ResetCheckpointTextureLineage();
     RENDERDOC_PROFILEREGION("ApplyInitialContents");
-    GLMarkerRegion apply("!!!!RenderDoc Internal: ApplyInitialContents");
+    GLMarkerRegion apply("!!!!BreadUltra Internal: ApplyInitialContents");
     {
       ScopedReplayTimingSection timing(ReplayTimingSection::ApplyInitial);
       GetResourceManager()->ApplyInitialContents();
@@ -6740,7 +6740,7 @@ void WrappedOpenGL::ReplayLog(uint32_t startEventID, uint32_t endEventID, Replay
 
   m_State = CaptureState::ActiveReplaying;
 
-  GLMarkerRegion::Set(StringFormat::Fmt("!!!!RenderDoc Internal:  Replay %d (%d): %u->%u",
+  GLMarkerRegion::Set(StringFormat::Fmt("!!!!BreadUltra Internal:  Replay %d (%d): %u->%u",
                                         (int)replayType, (int)partial, startEventID, endEventID));
 
   if(!ApplyReplayBufferPatches())
@@ -6773,7 +6773,7 @@ void WrappedOpenGL::ReplayLog(uint32_t startEventID, uint32_t endEventID, Replay
   for(int i = 0; m_ReplayMarkers && i < m_ReplayEventCount; i++)
     GLMarkerRegion::End();
 
-  GLMarkerRegion::Set("!!!!RenderDoc Internal: Done replay");
+  GLMarkerRegion::Set("!!!!BreadUltra Internal: Done replay");
 }
 
 #if ENABLED(ENABLE_UNIT_TESTS)

@@ -34,7 +34,7 @@ def display(persistent):
     compile_target = driver.compile
     def compile_with_reflection(*args):
         result = compile_target(*args)
-        result["reflection"] = SimpleNamespace(raw=("debug-%d" % driver.compiles).encode(),
+        result["reflection"] = SimpleNamespace(rawBytes=("debug-%d" % driver.compiles).encode(),
                                                constantBlocks=["debug-block"])
         return result
     driver.compile = compile_with_reflection
@@ -47,7 +47,7 @@ def test_debug_registers_exact_lifetime_only_source_after_native_apply(display):
     assert result["status"] == "active" and result["cbufferDisplayNamesAvailable"] is True
     row = calls[0]
     assert row[2:4] == (ResourceId(101), ResourceId(401))
-    assert row[4] == hashlib.sha256(ctrl.reflection.raw).hexdigest()
+    assert row[4] == hashlib.sha256(ctrl.reflection.rawBytes).hexdigest()
     assert row[5] == hashlib.sha256(b"debug-1").hexdigest()
     assert row[8:] == (["prior-block"], ["debug-block"])
     assert entries == {result["sessionId"]: ResourceId(401)}
@@ -55,13 +55,13 @@ def test_debug_registers_exact_lifetime_only_source_after_native_apply(display):
 
 def test_captured_original_identity_precedes_manual_candidate_alias_source(display):
     manager, _, bridge, _, params, _, calls, _ = display
-    original = SimpleNamespace(raw=b"captured-original", constantBlocks=["original-block"])
+    original = SimpleNamespace(rawBytes=b"captured-original", constantBlocks=["original-block"])
     bridge._shared_shader_replacements[101] = {
         "captureSessionId": "capture-a", "originalResource": ResourceId(101),
-        "expectedOriginalSha256": hashlib.sha256(original.raw).hexdigest(),
+        "expectedOriginalSha256": hashlib.sha256(original.rawBytes).hexdigest(),
         "capturedOriginalReflection": original}
     assert manager.operation("start", params)["status"] == "active"
-    assert calls[0][4] == hashlib.sha256(original.raw).hexdigest()
+    assert calls[0][4] == hashlib.sha256(original.rawBytes).hexdigest()
     assert calls[0][8] == ["original-block"]
 
 
@@ -119,10 +119,10 @@ def test_inspected_baseline_is_an_owned_copy_independent_of_backend_lifetime(dis
     assert manager.operation("start", params)["status"] == "active"
     baseline = manager._session["facts"]["baselineReflection"]
     assert baseline is not ctrl.reflection
-    original_raw = baseline.raw
-    ctrl.reflection.raw = b"backend-released-and-reused"
+    original_raw = baseline.rawBytes
+    ctrl.reflection.rawBytes = b"backend-released-and-reused"
     ctrl.reflection.constantBlocks[:] = []
-    assert baseline.raw == original_raw and baseline.constantBlocks == ["prior-block"]
+    assert baseline.rawBytes == original_raw and baseline.constantBlocks == ["prior-block"]
 
 
 def test_original_owner_is_copied_before_replay_callback_releases_native_lifetime(display):
@@ -130,7 +130,7 @@ def test_original_owner_is_copied_before_replay_callback_releases_native_lifetim
     lifetime = SimpleNamespace(alive=True)
     class BorrowedOriginal:
         @property
-        def raw(self):
+        def rawBytes(self):
             assert lifetime.alive, "Native original reflection no longer belongs to a live controller"
             return b"captured-original"
         @property
@@ -138,11 +138,11 @@ def test_original_owner_is_copied_before_replay_callback_releases_native_lifetim
             assert lifetime.alive
             return ["original-owned-block"]
         def __deepcopy__(self, memo):
-            return SimpleNamespace(raw=self.raw, constantBlocks=list(self.constantBlocks))
+            pytest.fail("borrowed ShaderReflection does not support copying")
     borrowed = BorrowedOriginal()
     bridge._shared_shader_replacements[101] = {
         "captureSessionId": "capture-a", "originalResource": ResourceId(101),
-        "expectedOriginalSha256": hashlib.sha256(borrowed.raw).hexdigest(),
+        "expectedOriginalSha256": hashlib.sha256(borrowed.rawBytes).hexdigest(),
         "capturedOriginalReflection": borrowed}
     replay = bridge._replay
     def expire_after_copy(callback):

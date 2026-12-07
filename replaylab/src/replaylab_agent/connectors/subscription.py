@@ -24,6 +24,7 @@ from .. import native_vendor
 from ..errors import AuthenticationError, ConfigurationError, ConnectorError
 from ..process_env import (
     agent_command_argv,
+    antigravity_profile_has_login,
     deepseek_harness_auth_source,
     deepseek_harness_credential_state,
     ensure_cursor_profile_config,
@@ -76,6 +77,7 @@ class SubscriptionResult:
     message_id: str = ""
     message_args: tuple[str, ...] = ()
     model_reasoning_efforts: dict[str, list[str]] = field(default_factory=dict)
+    account_email: str = field(default="", repr=False)
 
 
 class _SubscriptionWorkspaceOwner:
@@ -280,6 +282,12 @@ class SubscriptionBackend:
                     message_args=account.message_args,
                 )
         environment = self._environment(profile)
+        if profile.preset == "antigravity-acp" and not antigravity_profile_has_login(environment):
+            return SubscriptionResult(
+                False,
+                message="Sign in to this connection with an updated Antigravity CLI to save its own account.",
+                message_id="subscription.antigravity-profile-sign-in-required",
+            )
         auth_source = ""
         if profile.preset == "deepseek-harness-acp":
             auth_source = deepseek_harness_auth_source(environment)
@@ -337,19 +345,23 @@ class SubscriptionBackend:
             model_reasoning_efforts=model_reasoning_efforts,
         )
 
-    async def connect(self, flow: str, cancel: asyncio.Event) -> SubscriptionResult:
+    async def connect(
+        self, flow: str, cancel: asyncio.Event, *, reauthenticate: bool = False
+    ) -> SubscriptionResult:
         try:
             if flow not in {"browser", "device"}:
                 raise ConfigurationError("subscription flow must be browser or device")
             profile = self._resolved_profile()
             mode = profile.provider.subscription_login_mode
             if profile.provider.protocol == "codex-app-server":
-                return await self._connect_codex(profile, flow, cancel)
+                return await self._connect_codex(profile, flow, cancel, reauthenticate)
+            if reauthenticate and mode == "none":
+                raise ConfigurationError("this subscription preset has no managed login flow")
             if profile.options.get("allow_unsandboxed_agent") is not True:
                 raise ConfigurationError(
                     "ACP connection requires allow_unsandboxed_agent=true for this trusted CLI"
                 )
-            if profile.preset in {"antigravity-acp", "deepseek-harness-acp"}:
+            if not reauthenticate and profile.preset in {"antigravity-acp", "deepseek-harness-acp"}:
                 try:
                     existing = await self._test_acp(profile, cancel)
                 except AuthenticationError:
@@ -403,17 +415,22 @@ class SubscriptionBackend:
                 "Codex account and model catalog are available.",
                 message_id="subscription.codex-account-ready",
                 model_reasoning_efforts=codex_model_reasoning_efforts(details, models),
+                account_email=_codex_account_email(account),
             )
 
     async def _connect_codex(
-        self, profile: Profile, flow: str, cancel: asyncio.Event
+        self, profile: Profile, flow: str, cancel: asyncio.Event, reauthenticate: bool
     ) -> SubscriptionResult:
         connector = self._codex_factory(
             profile, self.timeout, self._environment(profile)
         )
         async with connector:
-            account_result = await _await_or_cancel(connector.account_read(), cancel)
-            account = account_result.get("account")
+            # Managed login replaces the stored account on successful OAuth. Keep the previous
+            # account in place while the user decides whether to complete a new sign-in.
+            account = None
+            if not reauthenticate:
+                account_result = await _await_or_cancel(connector.account_read(), cancel)
+                account = account_result.get("account")
             if not isinstance(account, dict) or not account:
                 started = await _await_or_cancel(connector.login_start(flow=flow), cancel)
                 auth_url = started.get("authUrl", started.get("verificationUrl", ""))
@@ -485,6 +502,7 @@ class SubscriptionBackend:
                 "Codex sign-in and model catalog test succeeded.",
                 message_id="subscription.codex-sign-in-test-succeeded",
                 model_reasoning_efforts=codex_model_reasoning_efforts(details, models),
+                account_email=_codex_account_email(account),
             )
 
     async def _run_captured_login(
@@ -576,6 +594,9 @@ class SubscriptionBackend:
         if not resolved:
             raise ConnectorError(profile.provider.install_hint or "provider CLI is missing")
         environment = self._environment(profile)
+        # Web setup must wait for credentials written to this connection, even
+        # when a legacy environment-only API key is available for ordinary runs.
+        environment.pop("DEEPSEEK_API_KEY", None)
         previous_credential = deepseek_harness_credential_state(environment)
         kwargs: dict[str, Any] = {
             "cwd": str(self.workspace),
@@ -743,6 +764,13 @@ def _account_summary(account: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(value, str) and 0 < len(value) <= 128:
             result[key] = value
     return result
+
+
+def _codex_account_email(account: Mapping[str, Any]) -> str:
+    """Use the provider's verified email only when the connection UI asks to display it."""
+
+    email = account.get("email")
+    return email if isinstance(email, str) and len(email) <= 320 and email.isprintable() else ""
 
 
 def _authorization_fields(text: str) -> tuple[str, str]:

@@ -130,12 +130,52 @@ def _reviewed_explanation(answer: Any, related_events: list[int]) -> str:
     return '\n\n'.join(p for p in parts if p)
 
 
+def effect_delivery_gaps(state: Mapping[str, Any]) -> list[str]:
+    if state.get("effectExplanationRequired") is not True:
+        return []
+    publication = state.get("visualPublication") or {}
+    delivered = {row.get("type") for row in publication.get("cards", []) if isinstance(row, Mapping)}
+    gaps = [name for kind, name in (("compare", "comparison"), ("diagram", "diagram")) if kind not in delivered]
+    code_count = publication.get("shaderImplementationCodeCount")
+    if type(code_count) is not int or code_count <= 0:
+        gaps.append("shader-implementation")
+    return gaps
+
+
+def visual_explanation_missing(state: Mapping[str, Any]) -> bool:
+    if state.get("visualExplanationRequired") is not True:
+        return False
+    publication = state.get("visualPublication") or {}
+    for card in publication.get("cards", []):
+        if not isinstance(card, Mapping):
+            continue
+        if card.get("type") in {"image", "compare", "mesh", "mesh-uv"}:
+            return False
+        if card.get("type") == "diagram" and type(card.get("edgeCount")) is int and card["edgeCount"] > 0:
+            return False
+    return True
+
+
 def make_review(state: Mapping[str, Any], verdict: str, criteria: list[dict[str, str]],
                 findings: list[str], next_actions: list[str], blocker: str = "", decision_request: dict | None = None,
                 visual_review: str = '', visual_checks: dict[str, str] | None = None,
                 reviewed_answer: dict | None = None) -> dict[str, Any]:
     if verdict not in {"needs_work", "complete", "blocked"}:
         raise ValueError("verdict must be needs_work, complete or blocked")
+    if verdict == "complete":
+        gaps = effect_delivery_gaps(state)
+        if gaps:
+            raise ValueError(
+                "Captured effect explanation is missing: " + ", ".join(gaps) + ". "
+                "Use publish_visual_reply for the complete same-turn bundle with the supported comparison, calculation diagram and "
+                "exact current Shader implementation via a code card or diagram codeBlocks. "
+                "Preserve valid published views when adding code. If a deliverable is infeasible after recovery, "
+                "record its actual blocker and retain the verified work.")
+        if visual_explanation_missing(state):
+            raise ValueError(
+                "This capture explanation needs a published visual in the same answer. Use publish_visual_reply "
+                "with a relevant image, comparison, mesh view or connected diagram grounded in the "
+                "inspected evidence. Include it in the completion review.")
     if not isinstance(criteria, list) or not 1 <= len(criteria) <= 16:
         raise ValueError("criteria must contain 1-16 requirements from the current user request")
     for row in criteria:
@@ -232,6 +272,12 @@ def state_view(state: Mapping[str, Any]) -> dict[str, Any]:
               "progressTrackingSaturated": state.get("progressTrackingSaturated") is True}
     if state.get('visualPublication'):result['visualPublication']=state['visualPublication']
     if state.get('markedRenderTarget'):result['markedRenderTarget']=True
+    if state.get("effectExplanationRequired"):
+        result["effectExplanationRequired"] = True
+        result["effectDeliveryGaps"] = effect_delivery_gaps(state)
+    if state.get("visualExplanationRequired"):
+        result["visualExplanationRequired"] = True
+        result["visualExplanationMissing"] = visual_explanation_missing(state)
     if isinstance(state.get("reviewError"), str):
         result["reviewError"] = state["reviewError"][:600]
     review = state.get("review")

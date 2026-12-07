@@ -366,8 +366,8 @@ PRESETS: tuple[ProviderPreset, ...] = (
         subscription_login=("gemini",),
         subscription_login_mode="terminal",
         subscription_instruction=(
-            "Choose Sign in with Google in the Gemini terminal, complete the browser flow, "
-            "then exit the terminal after authentication succeeds."
+            "Choose Sign in with Google in the Gemini terminal. Use /auth to change an existing "
+            "login, then exit after authentication succeeds."
         ),
         note=(
             "Gemini authenticates interactively before Bread AI starts `gemini --acp`. Model "
@@ -442,13 +442,13 @@ PRESETS: tuple[ProviderPreset, ...] = (
         subscription_login=("qwen",),
         subscription_login_mode="terminal",
         subscription_instruction=(
-            "Type /auth in the Qwen terminal, configure Alibaba ModelStudio Coding Plan or an "
-            "API provider, then exit after /doctor reports a usable configuration."
+            "Type /auth in the Qwen terminal and select the sign-in or API provider for this "
+            "connection. Exit after /doctor reports a usable configuration."
         ),
         note=(
-            "Qwen OAuth was discontinued on 2026-04-15. This wizard opens `qwen` for the current "
-            "/auth Coding Plan/API-provider setup, then tests `qwen --acp`. ACP model choices are "
-            "used when exposed; otherwise use the configured default or enter an exact model."
+            "This wizard opens `qwen` for /auth, then tests `qwen --acp`. Choose an authentication "
+            "method offered by your CLI version. ACP model choices are used when exposed; otherwise "
+            "use the configured default or enter an exact model."
         ),
         install_hint=(
             "Qwen Code was not found. Install it with `npm install -g "
@@ -512,9 +512,8 @@ PRESETS: tuple[ProviderPreset, ...] = (
         ),
         subscription_login_mode="terminal",
         subscription_instruction=(
-            "Choose Log in via Chinese Site in the CodeBuddy terminal, complete the browser "
-            "flow with the account that owns the subscription, then exit after authentication "
-            "succeeds."
+            "Choose Log in via Chinese Site in the CodeBuddy terminal. Use /login to change an "
+            "existing login, then exit after authentication succeeds."
         ),
         note=(
             "Uses the official CodeBuddy Code CLI and the signed-in CodeBuddy account "

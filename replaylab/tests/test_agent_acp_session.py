@@ -134,6 +134,13 @@ def _fake_sdk(script: Any, holder: dict[str, Any]) -> _ACPSDK:
         allowed_outcome_type=None,
         denied_outcome_type=None,
         decline_elicitation_response_type=None,
+        accept_elicitation_response_type=None,
+        read_text_file_response_type=None,
+        write_text_file_response_type=None,
+        create_terminal_response_type=None,
+        terminal_output_response_type=None,
+        wait_terminal_exit_response_type=None,
+        terminal_exit_status_type=None,
     )
 
 

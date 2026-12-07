@@ -118,6 +118,15 @@ def redact(text: str) -> str:
 
 
 def public_error(exc: BaseException, *, limit: int = _MAX_PUBLIC_ERROR_CHARS) -> str:
+    import os
+    import traceback
+
+    if os.environ.get("REPLAYLAB_TRACEBACK") == "1":
+        import sys
+
+        text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        print(text, file=sys.stderr, flush=True)
+        return text[-limit:]
     """One bounded, redacted line that still names the real failure.
 
     The exception chain is walked so that ``ConnectorError("ACP agent failed")``

@@ -56,12 +56,12 @@ def main():
         with zipfile.ZipFile(args.archive) as archive:
             for name in archive.namelist():
                 target = (stage / name).resolve()
-                if not target.is_relative_to(stage) or not name.startswith("RenderDocBread/"):
+                if not target.is_relative_to(stage) or not name.startswith("BreadUltra/"):
                     raise ValueError("Invalid archive path")
             archive.extractall(stage)
-        root = stage / "RenderDocBread"
-        config = json.loads((REPO / "replaylab/packaging/RenderDocBread.package.json").read_text())
-        manifest = json.loads((root / "RenderDocBread.manifest.json").read_text(encoding="utf-8"))
+        root = stage / "BreadUltra"
+        config = json.loads((REPO / "replaylab/packaging/BreadUltra.package.json").read_text())
+        manifest = json.loads((root / "BreadUltra.manifest.json").read_text(encoding="utf-8"))
         for record in manifest["files"]:
             path = root / record["path"]
             with path.open("rb") as stream:
@@ -128,14 +128,14 @@ def main():
             # REPLAYLAB_AI_CLI. Temporarily omit ONLY this disposable copy's
             # marker to inject the deterministic streaming child, then restore
             # its exact bytes before the post-smoke audit.
-            marker = root / "RenderDocBread.portable"
+            marker = root / "BreadUltra.portable"
             marker_bytes = marker.read_bytes()
             marker.unlink()
             try:
                 for parent in (False, True):
                     receipt = stage / ("close-parent.json" if parent else "close-check.json")
                     command = [sys.executable, str(REPO / "util/ai/run_connection_ui_smoke.py"),
-                               "--app", str(root / "RenderDocBread.exe"), "--output", str(receipt)]
+                               "--app", str(root / "BreadUltra.exe"), "--output", str(receipt)]
                     if parent:
                         command.append("--close-parent")
                     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",

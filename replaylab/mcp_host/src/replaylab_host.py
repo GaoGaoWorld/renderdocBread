@@ -990,6 +990,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         from .shader_workspace.adapters.renodx_decompiler_adapter import main as adapter
 
         return int(adapter(raw_arguments[1:]))
+    if raw_arguments and raw_arguments[0] == "--read-console":
+        from .live_capture_env import dump_target_console_text
+
+        target_pid = 0
+        max_lines = 50
+        if len(raw_arguments) >= 2:
+            try:
+                target_pid = int(raw_arguments[1])
+            except ValueError:
+                target_pid = 0
+        if len(raw_arguments) >= 4 and raw_arguments[2] == "--max-lines":
+            try:
+                max_lines = max(5, min(int(raw_arguments[3]), 200))
+            except ValueError:
+                pass
+        print(json.dumps(dump_target_console_text(target_pid, max_lines=max_lines), ensure_ascii=False))
+        return 0
     arguments = _parser().parse_args(raw_arguments)
     root = (
         Path(arguments.runtime_dir).expanduser().resolve()

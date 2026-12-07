@@ -2630,7 +2630,7 @@ DECLARE_REFLECTION_STRUCT(IRGPInterop);
 DOCUMENT(R"(
 The capture context that the python script is running in.
 
-Available as a ``pyrenderdoc`` global variable in any python scripts run from RenderDoc's UI.
+Available as a ``pyrenderdoc`` global variable in any python scripts run from BreadUltra's UI.
 )")
 struct ICaptureContext
 {
@@ -2912,7 +2912,7 @@ source. Pinned panels must pass their own reflection identity and block.
   //////////////////////////////////////////////////////////////////////////////
   // Accessors
 
-  DOCUMENT(R"(Retrieve the replay manager for access to the internal RenderDoc replay controller.
+  DOCUMENT(R"(Retrieve the replay manager for access to the internal BreadUltra replay controller.
 
 :return: The current replay manager.
 :rtype: ReplayManager

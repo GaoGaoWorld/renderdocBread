@@ -33,10 +33,11 @@ from .response_language import configured_interface_locale, infer_response_langu
 from . import native_vendor as vendor
 from .acp_session import ACPMainAgentSession, PromptResult
 from .agent_diagnostics import configure_logging, get_logger, log_exception, public_error
-from .native_mcp import NativeMCPRoute, build_native_mcp_route, native_codex_argv
+from .native_mcp import NativeMCPRoute, build_native_mcp_route, native_codex_argv, prompt_requests_launch
 from .policy import ordered_tool_names
 from .agent_contracts import OrchestratorConfig, RunRequest, RunResult
 from .agent_progress import ProgressReporter
+from .annotation_evidence import annotation_replay_evidence
 from .task_input import prepare_native_task_input, native_task_reference
 from .output_continuation import (ACP_TURN_LIMIT_REASONS, OutputContinuationLoop,
                                   continuation_prompt, task_work_fingerprint, merge_answer_text)
@@ -50,7 +51,9 @@ from .tool_scope import selected_shader_target_for_intent
 from .agent_registry import CatalogView, SkillInfo
 from .agent_report import TaskReportStore, read_task_report_sidecars
 from .task_review import (TaskReviewDecision, TaskReviewLoop, TaskActivityTracker, completion_review_state,
-                          emit_task_review, shader_review_state as review_state, work_identity)
+                          emit_task_review, shader_review_state as review_state, work_identity,
+                          EFFECT_DELIVERY_GUIDANCE, VISUAL_EXPLANATION_GUIDANCE,
+                          requests_effect_explanation, requests_visual_explanation)
 from .draft_recovery_reporting import emit_draft_recovery, recovery_note, retained_task_outputs
 
 _QUESTION_BLOCK_RE = re.compile(
@@ -222,8 +225,18 @@ class NativeAgentEngine:
         host_facts: list[dict[str, Any]] = []
         latest_tool_state: dict[str, Any] = {}
         clarification: ClarificationRequest | None = None
+        marked_render_target = any(item.context and item.context.annotation for item in envelope.request.attachments)
+        capture = (request.context or {}).get("capture")
+        effect_explanation = requests_effect_explanation(
+            envelope, request.intent, marked_render_target=marked_render_target,
+            capture=capture,
+        )
+        visual_explanation = not effect_explanation and requests_visual_explanation(
+            envelope, request.intent, marked_render_target=marked_render_target, capture=capture,
+        )
         receipt_store.begin_task_review(work_identity({"prompt": request.prompt, "intent": request.intent}),
-            marked_render_target=any(item.context and item.context.annotation for item in envelope.request.attachments))
+            marked_render_target=marked_render_target, effect_explanation=effect_explanation,
+            visual_explanation=visual_explanation)
         activity_tracker = TaskActivityTracker(receipt_store)
         review_loop = TaskReviewLoop.for_intent(request.intent)
         review_decision = TaskReviewDecision()
@@ -248,6 +261,10 @@ class NativeAgentEngine:
                 disabled_skills=tuple(self.config.disabled_skills),
                 mcp_servers=tuple(self.config.external_mcp_servers),
                 editor_python_enabled=self.config.native_shell_enabled,
+                # Same rule as the API engine: a start/attach request has no bound capture yet,
+                # and without this the Host is never started and the model gets no inject tools.
+                launch_intent=prompt_requests_launch(request.prompt),
+                prompt_head=request.prompt[:120],
             )
             visible_catalog = CatalogView(
                 skills={
@@ -284,6 +301,16 @@ class NativeAgentEngine:
                 ),
                 native_path_references=protocol == "codex-app-server",
             )
+            if marked_render_target:
+                capture = context.context.get("capture")
+                system_prompt += "\n\n" + await asyncio.to_thread(
+                    annotation_replay_evidence, envelope,
+                    capture if isinstance(capture, Mapping) else {}, context.instance_id
+                )
+            if effect_explanation:
+                system_prompt += "\n\n" + EFFECT_DELIVERY_GUIDANCE
+            elif visual_explanation:
+                system_prompt += "\n\n" + VISUAL_EXPLANATION_GUIDANCE
             user_prompt = main_agent_user_prompt(
                 request=provider_input.text,
                 history=(),
