@@ -171,6 +171,12 @@ venv/
 !.env.*.example
 !.env.*.sample
 !.env.*.template
+
+# The DXGI forwarding module is a runtime dependency of the MCP host. Its source template lives
+# in proxy_injection.py, but producing it needs an MSVC toolchain that a clean checkout may not
+# have, so the built module travels with the source: a clone without a compiler can still build a
+# complete package, and the frozen host carries the module into every install.
+!/replaylab/mcp_host/src/dxgi_proxy.dll
 **/profiles.local.json
 **/agent-tools.local.json
 

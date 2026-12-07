@@ -667,14 +667,30 @@ try {
     $agentSkillData = @($bundledSkillFolders | ForEach-Object {
         $_.FullName + ":.agents/skills/" + $_.Name
     })
+    # The DXGI forwarding module ships with the source tree, so a clone builds a complete package
+    # without any MSVC toolchain. The shared distribution copy is only a convenience for a machine
+    # that has been used to run the product before; a clean checkout never needs it.
+    $dxgiProxySource = Join-Path $mcpRoot "src/dxgi_proxy.dll"
+    if (-not (Test-Path -LiteralPath $dxgiProxySource -PathType Leaf)) {
+        $sharedProxy = Join-Path $env:ProgramData "BreadUltra\rt\dxgi_proxy.dll"
+        if (Test-Path -LiteralPath $sharedProxy -PathType Leaf) {
+            $dxgiProxySource = $sharedProxy
+            Write-Host ("ReplayLab: using shared DXGI forwarding module from " + $sharedProxy)
+        } else {
+            Write-Host ("ReplayLab: no DXGI forwarding module available; the runtime will build " +
+                "one on first use where an MSVC toolchain is installed.")
+        }
+    }
     $mcpProviderData = @(
         ($continuationDriverSource + ":replaylab_helpers"),
         ((Join-Path $replayLabRoot "unity") + ":bread_unity"),
         ((Join-Path $mcpRoot "src/unreal_editor_script.py") + ":bread_unreal"),
         ((Join-Path $mcpRoot "src/unreal_live_editor.py") + ":bread_unreal"),
-        ((Join-Path $mcpRoot "src/dxgi_proxy.dll") + ":."),
         ((Join-Path $mcpRoot "src/injection_kit") + ":injection_kit")
     )
+    if (Test-Path -LiteralPath $dxgiProxySource -PathType Leaf) {
+        $mcpProviderData += ($dxgiProxySource + ":.")
+    }
     $agentData = @($agentSkillData) + @($mcpProviderData)
     $agentData += ((Join-Path $replayLabRoot "pyproject.toml") + ":replaylab_agent")
     $freezeJobs = @()

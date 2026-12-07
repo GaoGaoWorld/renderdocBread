@@ -154,7 +154,7 @@ The package includes the canonical Python bridge, every current repository skill
 frozen AI/MCP/internal/Shader hosts, Shader compilers and navigation server, UnityPy,
 the pinned Coplay Unity MCP server with a private relocatable CPython 3.12 runtime,
 Unity Editor connection/import packages, UEX, AssetStudio, umodel, Qt/Python and app-local
-VC runtime DLLs. Optional x86 injection/Android artifacts are included when present in the
+VC runtime DLLs. Optional x86 capture/Android artifacts are included when present in the
 source application; this x64 package does not claim those targets are built or tested.
 External Unity Editor/Blender installations, GPU drivers, games, third-party subscription
 CLIs and account login are not included. Model API connections work through the bundled
@@ -180,7 +180,7 @@ New portable profiles use `%LOCALAPPDATA%/BreadUltra/ui`. Existing portable prof
 `%LOCALAPPDATA%/RenderDocBread/ui` keep their settings, including values migrated from
 `renderdoc.conf` to `BreadUltra.conf`. Existing Bread data and connection paths under
 `%LOCALAPPDATA%/ReplayLab` remain compatible. Extraction and startup leave file associations,
-Vulkan layers, global hooks, and registry settings untouched. Vulkan capture may still require an
+Vulkan layers, global launch entries, and registry settings untouched. Vulkan capture may still require an
 explicit capture-layer registration; replay needs no registration. The build-side checks
 cover relocated startup with a restricted PATH, frozen imports, exact runtime hashes,
 DXC capabilities, navigation-server integrity and path/privacy scans. Windows 10 22H2 and
