@@ -1,4 +1,5 @@
 using System;
+using MCPForUnity.Runtime.Helpers;
 using System.Collections.Generic;
 using System.Linq;
 using MCPForUnity.Editor.Tools;
@@ -33,13 +34,13 @@ namespace Bread.Editor
         {
             if(!listening || current != view || Event.current.type != EventType.Repaint) return;
             var lights = Resources.FindObjectsOfTypeAll<Light>().Where(light => light &&
-                light.gameObject.scene.IsValid() && light.gameObject.activeInHierarchy).OrderBy(light=>light.GetInstanceID()).Take(32);
+                light.gameObject.scene.IsValid() && light.gameObject.activeInHierarchy).OrderBy(light=>light.GetInstanceIDCompat()).Take(32);
             var points = new JArray();
             foreach(var light in lights)
             {
                 var world = light.transform.position;
                 var gui = HandleUtility.WorldToGUIPoint(world);
-                points.Add(new JObject { ["lightId"]=light.GetInstanceID(),
+                points.Add(new JObject { ["lightId"]=light.GetInstanceIDCompat(),
                     ["world"]=new JArray(world.x,world.y,world.z), ["gui"]=new JArray(gui.x,gui.y) });
             }
             samples.Add(new JObject { ["time"]=EditorApplication.timeSinceStartup,
@@ -56,7 +57,7 @@ namespace Bread.Editor
                 {
                     if(listening) throw new InvalidOperationException("An overlay observation is already pending; inspect or cancel it first.");
                     int cameraId = parameters.Value<int?>("camera_id") ?? 0;
-                    view = SceneView.sceneViews.Cast<SceneView>().FirstOrDefault(v=>v.camera && v.camera.GetInstanceID()==cameraId);
+                    view = SceneView.sceneViews.Cast<SceneView>().FirstOrDefault(v=>v.camera && v.camera.GetInstanceIDCompat()==cameraId);
                     wanted = parameters.Value<int?>("samples") ?? 16;
                     double seconds = parameters.Value<double?>("timeout_seconds") ?? 15;
                     if(!view || wanted < 16 || wanted > 120 || Double.IsNaN(seconds) || Double.IsInfinity(seconds) || seconds < 2 || seconds > 60)

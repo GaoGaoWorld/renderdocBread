@@ -390,7 +390,11 @@ namespace Bread.Editor
                 AssetDatabase.CreateAsset(pipeline, pipelinePath);
                 EditorUtility.SetDirty(renderer);
             }
+#if UNITY_6000_6_OR_NEWER
+            GraphicsSettings.defaultRenderPipeline = pipeline;
+#else
             GraphicsSettings.renderPipelineAsset = pipeline;
+#endif
             AssetDatabase.SaveAssets();
         }
 

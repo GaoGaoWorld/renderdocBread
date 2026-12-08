@@ -329,7 +329,12 @@ namespace Bread.Editor
             var serialized = JToken.Parse(EditorJsonUtility.ToJson(value));
             foreach (var reference in ((JContainer)serialized).DescendantsAndSelf().OfType<JObject>().Where(item => item["instanceID"] != null).ToArray())
             {
+#if UNITY_6000_6_OR_NEWER
+                var entityId = EntityId.FromULong((ulong)reference["instanceID"]);
+                var target = EditorUtility.EntityIdToObject(entityId);
+#else
                 var target = EditorUtility.InstanceIDToObject((int)reference["instanceID"]);
+#endif
                 reference.RemoveAll();
                 if (target == null) { reference["null"] = true; continue; }
                 if (AssetDatabase.TryGetGUIDAndLocalFileIdentifier(target, out string guid, out long localId) && !String.IsNullOrEmpty(guid))

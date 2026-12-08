@@ -1,4 +1,5 @@
 using System;
+using MCPForUnity.Runtime.Helpers;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -39,7 +40,7 @@ namespace Bread
         static void Begin(ScriptableRenderContext context, Camera camera)
         {
             CurrentCamera = camera;
-            int id = camera.GetInstanceID();
+            int id = camera.GetInstanceIDCompat();
             if (!sequences.ContainsKey(id) && sequences.Count >= 256) { sequences.Clear(); resources.Clear(); features.Clear(); }
             sequences.TryGetValue(id, out var sequence); sequences[id] = sequence + 1;
             // Only globals explicitly published through this helper are owned.
@@ -53,11 +54,11 @@ namespace Bread
             if (CurrentCamera == camera) CurrentCamera = null;
         }
         public static long Sequence(Camera camera)
-        { Observe(); return camera != null && sequences.TryGetValue(camera.GetInstanceID(), out var value) ? value : 0; }
+        { Observe(); return camera != null && sequences.TryGetValue(camera.GetInstanceIDCompat(), out var value) ? value : 0; }
         public static void RecordFeature(Camera camera, string name, bool enabled, string settingsKey = "")
         {
             if (!camera) throw new ArgumentNullException(nameof(camera));
-            Observe(); int id = camera.GetInstanceID();
+            Observe(); int id = camera.GetInstanceIDCompat();
             if (features.Count >= 1024) features.Clear();
             features[id + ":" + name] = new Feature { cameraId = id, name = name, enabled = enabled,
                 settingsKey = settingsKey, renderSequence = Sequence(camera) };
@@ -68,11 +69,11 @@ namespace Bread
         {
             if (!camera || !texture) throw new ArgumentException("An actual camera and resource are required.");
             if (history && viewIndependent) throw new ArgumentException("History cannot be shared between views.");
-            Observe(); int id = camera.GetInstanceID();
+            Observe(); int id = camera.GetInstanceIDCompat();
             if (resources.Count >= 2048) resources.Clear();
             resources[id + ":" + viewIndex + ":" + role] = new Resource { cameraId = id, cameraType = camera.cameraType.ToString(),
                 role = role, kind = history ? "history" : viewIndependent ? "world" : "screen", viewIndependent = viewIndependent,
-                textureId = texture.GetInstanceID(), width = texture.width, height = texture.height, generation = generation,
+                textureId = texture.GetInstanceIDCompat(), width = texture.width, height = texture.height, generation = generation,
                 renderSequence = Sequence(camera), unityFrame = Time.frameCount, producer = producer, viewIndex = viewIndex,
                 cameraPixelWidth = camera.pixelWidth, cameraPixelHeight = camera.pixelHeight,
                 viewportWidth = viewport?.width ?? texture.width, viewportHeight = viewport?.height ?? texture.height,
@@ -86,7 +87,7 @@ namespace Bread
             RecordResource(camera, role, texture, generation: generation, viewIndex: viewIndex, viewport: viewport);
             readyGlobals.Add(readyGlobal);
             commands.SetGlobalTexture(textureGlobal, texture);
-            commands.SetGlobalInt(textureGlobal + "_BreadOwner", camera.GetInstanceID());
+            commands.SetGlobalInt(textureGlobal + "_BreadOwner", camera.GetInstanceIDCompat());
             commands.SetGlobalFloat(readyGlobal, 1);
         }
         public static Resource[] Resources() => resources.Values.ToArray();
@@ -126,7 +127,7 @@ namespace Bread
             if (!camera || width < 1 || height < 1 || create == null) throw new ArgumentException("Supply an actual camera, extent and allocator.");
             foreach (var stale in states.Where(row => !row.Value.Camera).Select(row => row.Key).ToArray())
             { release(states[stale].Data); states.Remove(stale); }
-            string key = camera.GetInstanceID() + ":" + viewIndex;
+            string key = camera.GetInstanceIDCompat() + ":" + viewIndex;
             states.TryGetValue(key, out var state);
             bool resized = state == null || state.Camera != camera || state.Width != width || state.Height != height || state.descriptor != descriptorKey;
             if (resized)

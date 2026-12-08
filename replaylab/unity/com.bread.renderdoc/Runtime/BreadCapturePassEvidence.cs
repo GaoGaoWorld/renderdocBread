@@ -1,4 +1,5 @@
 using System;
+using MCPForUnity.Runtime.Helpers;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -45,7 +46,7 @@ namespace Bread
                 reads = reads ?? Array.Empty<string>(), writes = writes ?? Array.Empty<string>(),
                 width = output == null ? 0 : output.width, height = output == null ? 0 : output.height,
                 format = output == null ? "unobserved" : output.graphicsFormat.ToString(), samples = output == null ? 0 : output.antiAliasing,
-                outputInstanceId = output == null ? 0 : output.GetInstanceID(),
+                outputInstanceId = output == null ? 0 : output.GetInstanceIDCompat(),
                 outputVersion = String.IsNullOrEmpty(outputVersion) && writes != null && writes.Length == 1 ? writes[0] : outputVersion,
                 kind = kind, entryPoint = entryPoint, insertionPoint = insertionPoint,
                 renderId = CurrentRenderId, cameraName = camera.name,

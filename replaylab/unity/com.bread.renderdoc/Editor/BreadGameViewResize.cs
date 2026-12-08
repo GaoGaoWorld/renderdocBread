@@ -1,4 +1,5 @@
 using System;
+using MCPForUnity.Runtime.Helpers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -35,7 +36,7 @@ namespace Bread.Editor
             } catch(Exception) { return null; }
         }
         internal static JObject[] Observations() => Windows().Select(window=>new JObject {
-            ["windowId"]=window.GetInstanceID(),
+            ["windowId"]=window.GetInstanceIDCompat(),
             ["windowBounds"]=new JArray(window.position.x,window.position.y,window.position.width,window.position.height),
             ["freeAspectRatio"]=FreeAspect(window).HasValue ? (JToken)new JValue(FreeAspect(window).Value) : JValue.CreateNull(),
             ["scope"]="Editor window mode/bounds; actual rendering camera pixels and final outputs are separate observations"
@@ -50,7 +51,7 @@ namespace Bread.Editor
         static void RestoreAll()
         {
             foreach(var window in Windows())
-                if(original.TryGetValue(window.GetInstanceID(),out var saved))
+                if(original.TryGetValue(window.GetInstanceIDCompat(),out var saved))
                     try { Restore(window,saved); } catch(Exception) { /* Caller still receives explicit restore failures. */ }
             original.Clear();
         }
@@ -61,7 +62,7 @@ namespace Bread.Editor
                 string action=p.Value<string>("action")??"list";
                 if(action=="list") return new {success=true,data=Observations()};
                 int id=p.Value<int>("window_id");
-                var window=Windows().FirstOrDefault(value=>value.GetInstanceID()==id);
+                var window=Windows().FirstOrDefault(value=>value.GetInstanceIDCompat()==id);
                 if(!window) throw new ArgumentException("List and select an existing Game window_id.");
                 var selector=SizeIndex(window);
                 if(action=="restore")

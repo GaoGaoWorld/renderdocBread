@@ -1,4 +1,5 @@
 using System;
+using MCPForUnity.Runtime.Helpers;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -52,7 +53,7 @@ public static class BreadCaptureTexture {
   Texture source=!String.IsNullOrEmpty(global)?Shader.GetGlobalTexture(global):!String.IsNullOrEmpty(asset)?AssetDatabase.LoadAssetAtPath<Texture>(asset):null;
   if(source==null&&!String.IsNullOrEmpty(name)){
    var matches=Resources.FindObjectsOfTypeAll<Texture>().Where(t=>t.name==name).ToArray();
-   if(matches.Length==1)source=matches[0];else return new {success=true,data=new {status="selection-required",matches=matches.Select(t=>new {name=t.name,id=t.GetInstanceID(),path=AssetDatabase.GetAssetPath(t)}).ToArray()}};
+   if(matches.Length==1)source=matches[0];else return new {success=true,data=new {status="selection-required",matches=matches.Select(t=>new {name=t.name,id=t.GetInstanceIDCompat(),path=AssetDatabase.GetAssetPath(t)}).ToArray()}};
   }
   return new {success=true,data=FidelityReadback.Save(source,name??global??asset,new JObject{["kind"]="actual-persistent-pass-texture",["global"]=global,["asset"]=asset})};
  }catch(Exception e){return new {success=false,error=e.ToString()};}}
