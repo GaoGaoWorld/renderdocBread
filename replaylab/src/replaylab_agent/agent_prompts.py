@@ -174,6 +174,7 @@ def native_agent_system_prompt(
 - {ON_DEMAND_DRAW_GUIDANCE}
 - {SHADER_ORGANIZATION_DELIVERY_GUIDANCE}
 - {UNITY_TRANSFER_PREPARATION_GUIDANCE}
+- If a Unity call loses its connection, follow its recovery job and keep the same project. Reconnect an already configured project with `start_unity_project_connection(reconnect=true)` after the blocking condition changes. If the Editor exits during startup, inspect the returned exit code and log before launching again. After reconnecting, confirm the saved scene and any uncertain write before continuing from the existing work.
 - {UNREAL_TRANSFER_GUIDANCE}
 - {FRAME_REANALYSIS_GUIDANCE}
 - A general question needs no capture call. For capture claims, obtain current evidence; distinguish observations, inferences, generated source and actual applied effects.

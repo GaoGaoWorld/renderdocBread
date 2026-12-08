@@ -433,7 +433,7 @@ def test_prepare_connects_open_editor_or_launches_one_with_mcp_enabled(project, 
             mock.patch.object(service, "_source", return_value=tmp_path / "provider-source"), \
             mock.patch.object(service, "_runtime", return_value=service._runtime_executable()), \
             mock.patch.object(service, "_project_locked", return_value=locked), \
-            mock.patch.object(service, "_start_editor") as start:
+            mock.patch.object(service, "_start_editor", return_value=mock.Mock(poll=lambda: None)) as start:
         result = wait_job(service, service.prepare_project(str(project)))
     assert result["status"] == "completed" and result["result"]["connected"]
     assert result["result"]["editorStarted"] is not locked
@@ -574,6 +574,49 @@ def test_connected_modified_package_is_preserved_before_upgrade_or_download(proj
     inspect.assert_not_called()
     download.assert_not_called()
     install.assert_not_called()
+
+
+@pytest.mark.parametrize("project_locks,starts", [([False], 1), ([True], 0), ([True, False], 1)])
+def test_reconnect_uses_installed_modified_package(project, service, tmp_path, project_locks, starts):
+    identity = managed_bread_packages(project, service, tmp_path)
+    changed = write(project / "Packages/com.bread.unity-connection/Editor/Tool.cs", "local compatibility fix")
+    config_path = project / "Library/Bread/unity-connection.json"
+    original = json.loads(config_path.read_text())
+    with mock.patch.object(service, "_probe", side_effect=[None, None] + [None] * (len(project_locks) - 1) + [identity]), \
+            mock.patch.object(service, "inspect_project", return_value={"status": "ready-to-prepare", "editorPath": "Unity.exe"}), \
+            mock.patch.object(service, "_project_locked", side_effect=project_locks), \
+            mock.patch.object(service, "_start_editor", return_value=mock.Mock(poll=lambda: None)) as start, \
+            mock.patch.object(service, "_source") as source, mock.patch.object(service, "_install_package") as install:
+        result = wait_job(service, service.prepare_project(str(project), reconnect=True, automatic_recovery=True))
+    assert result["status"] == "completed", result
+    assert result["result"]["instance"] == identity
+    assert result["result"]["editorStarted"] is bool(starts)
+    assert result["result"]["reusedInstalledPackages"] is True
+    assert changed.read_text() == "local compatibility fix"
+    config = json.loads(config_path.read_text())
+    assert config.pop("reconnectRequest")
+    assert config == original
+    assert start.call_count == starts
+    source.assert_not_called()
+    install.assert_not_called()
+
+
+def test_reopened_editor_exit_is_reported_without_starting_again(project, service, tmp_path):
+    managed_bread_packages(project, service, tmp_path)
+    editor = mock.Mock(pid=1234, poll=lambda: 0x40000015)
+    with mock.patch.object(service, "_probe", return_value=None), \
+            mock.patch.object(service, "inspect_project", return_value={"status": "ready-to-prepare", "editorPath": "Unity.exe"}), \
+            mock.patch.object(service, "_project_locked", return_value=False), \
+            mock.patch.object(service, "_start_editor", return_value=editor) as start:
+        result = wait_job(service, service.prepare_project(str(project), reconnect=True, automatic_recovery=True))
+        repeat = service.prepare_project(str(project), reconnect=True, automatic_recovery=True)
+    assert result["status"] == "failed"
+    assert result["result"]["code"] == "unity-editor-exited"
+    assert result["result"]["exitCode"] == 0x40000015
+    assert result["result"]["editorProcessId"] == 1234
+    assert result["result"]["logPath"] == str(project / "Library/Bread/editor.log")
+    assert repeat["jobId"] == result["jobId"]
+    start.assert_called_once_with(project, "Unity.exe")
 
 
 def test_managed_sdk_upgrade_preserves_script_and_folder_guids(project, tmp_path):

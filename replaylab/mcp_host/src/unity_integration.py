@@ -553,16 +553,28 @@ class UnityIntegrationService:
                 # current importer is installed. Reuse only intact current Bread
                 # packages; stale managed packages follow the normal safe upgrade.
                 project = Path(job.project)
+                settings = project / "Library/Bread/unity-connection.json"
+                executable = self._runtime_executable()
+                reuse_installed = False
                 if job.reconnect_requested:
                     self._instances.pop(_key(project), None)
-                    settings = project / "Library/Bread/unity-connection.json"
                     if settings.is_file():
                         config = _json(settings)
                         if config.get("enabled") and config.get("nonce"):
                             # Keep project identity stable; a separate request
                             # wakes the Editor bridge even when it retained its nonce.
                             _write_json(settings, {**config, "reconnectRequest": uuid.uuid4().hex})
-                executable = self._runtime_executable()
+                            # Reopen an already configured project using its installed
+                            # packages, including local edits. Verify the resulting
+                            # connection against the same identity as any other call.
+                            installed = (PACKAGE, "com.bread.unity-connection", "com.bread.renderdoc")
+                            reuse_installed = (
+                                executable.is_file()
+                                and config.get("providerCommit") == COMMIT
+                                and all((project / "Packages" / name / ".bread-package.json").is_file()
+                                        for name in installed)
+                                and config.get("packageRevision") == self._package_revision(project)
+                            )
                 if executable.is_file():
                     self._stage(job, "verify-existing-connection")
                     connection = self._probe(project)
@@ -602,49 +614,56 @@ class UnityIntegrationService:
                         job.status = "failed" if inspected["status"] == "failed" else "action-required"
                         job.result = inspected
                     return
-                self._stage(job, "prepare-runtime")
-                with _file_lock(self.cache_root / "runtime.lock", job.cancel):
-                    source = self._source(job)
-                    executable = self._runtime(source, job)
-                project = Path(job.project)
-                self._stage(job, "install-packages")
-                self._install_package(project, source / "MCPForUnity")
-                for name in ("com.bread.unity-connection", "com.bread.renderdoc"):
-                    package = self.package_root / name
-                    if not package.is_dir():
-                        raise UnityIntegrationError("bundled-unity-package-missing", str(package))
-                    self._install_package(project, package)
-                settings = project / "Library/Bread/unity-connection.json"
-                config = _json(settings) if settings.is_file() else {}
-                revision = self._package_revision(project)
-                nonce = config.get("nonce") if config.get("packageRevision") == revision else None
-                config.update({"enabled": True, "nonce": nonce or uuid.uuid4().hex, "providerCommit": COMMIT,
-                               "packageRevision": revision})
-                _write_json(settings, config)
+                if not reuse_installed:
+                    self._stage(job, "prepare-runtime")
+                    with _file_lock(self.cache_root / "runtime.lock", job.cancel):
+                        source = self._source(job)
+                        executable = self._runtime(source, job)
+                    self._stage(job, "install-packages")
+                    self._install_package(project, source / "MCPForUnity")
+                    for name in ("com.bread.unity-connection", "com.bread.renderdoc"):
+                        package = self.package_root / name
+                        if not package.is_dir():
+                            raise UnityIntegrationError("bundled-unity-package-missing", str(package))
+                        self._install_package(project, package)
+                    config = _json(settings) if settings.is_file() else {}
+                    revision = self._package_revision(project)
+                    nonce = config.get("nonce") if config.get("packageRevision") == revision else None
+                    config.update({"enabled": True, "nonce": nonce or uuid.uuid4().hex, "providerCommit": COMMIT,
+                                   "packageRevision": revision})
+                    _write_json(settings, config)
                 self._stage(job, "connect-editor")
                 connection = self._probe(project)
-                started = False
-                if not connection and job.start_editor_requested and not self._project_locked(project):
-                    self._start_editor(project, str(inspected["editorPath"]))
-                    started = True
-                elif not connection and not job.start_editor_requested:
+                editor = None
+                if not connection and not job.start_editor_requested:
                     with self._guard:
                         job.status, job.stage = "completed", "packages-ready"
                         job.result = {**inspected, "status": "prepared", "connected": False, "runtimePath": str(executable)}
                     return
                 deadline = time.monotonic() + timeout
                 while not connection and time.monotonic() < deadline:
+                    # Unity's project lock distinguishes a busy Editor from a
+                    # closed one even when their MCP symptoms are identical.
+                    if editor is None and not self._project_locked(project):
+                        self._stage(job, "connect-editor")
+                        editor = self._start_editor(project, str(inspected["editorPath"]))
+                    if editor is not None:
+                        code = editor.poll()
+                        if code not in (None, 0) and not self._project_locked(project):
+                            raise UnityIntegrationError("unity-editor-exited", str(project), exitCode=code,
+                                editorProcessId=editor.pid, logPath=str(project / "Library/Bread/editor.log"))
                     self._stage(job, "await-editor-connection")
                     job.cancel.wait(1)
                     connection = self._probe(project)
                 if not connection:
                     raise UnityIntegrationError("unity-connection-not-ready", "Editor compilation, package resolution, licensing or project errors may require attention.",
-                        projectPath=str(project), logPath=str(project / "Library/Bread/editor.log"), editorStarted=started)
+                        projectPath=str(project), logPath=str(project / "Library/Bread/editor.log"), editorStarted=editor is not None)
                 with self._guard:
                     self._instances[_key(project)] = dict(connection)
                     job.status, job.stage = "completed", "connected"
                     job.result = {**inspected, "status": "connected", "connected": True, "instance": connection,
-                                  "runtimePath": str(executable), "editorStarted": started,
+                                  "runtimePath": str(executable), "editorStarted": editor is not None,
+                                  "reusedInstalledPackages": reuse_installed,
                                   "mcpConnection": self._connection(project, executable, connection)}
         except Exception as error:
             with self._guard:
@@ -909,7 +928,7 @@ class UnityIntegrationService:
             return True
 
     @staticmethod
-    def _start_editor(project: Path, executable: str) -> None:
+    def _start_editor(project: Path, executable: str) -> subprocess.Popen:
         log = project / "Library/Bread/editor.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         # Open the normal Editor so users can inspect and edit the same project
@@ -925,8 +944,8 @@ class UnityIntegrationService:
         elif sys.platform == "darwin" and ".app/Contents/MacOS/" in executable:
             bundle = executable.split(".app/Contents/MacOS/", 1)[0] + ".app"
             argv = ["/usr/bin/open", "-g", "-a", bundle, "--args", *argv[1:]]
-        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, **options)
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, **options)
 
     def _probe(self, project: Path) -> dict[str, Any] | None:
         # A fresh, previously verified connection must keep its persistent TCP
