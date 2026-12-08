@@ -202,7 +202,7 @@ namespace Bread.UnityConnection
                 ["renderGraphApiAvailable"] = Type.GetType("UnityEngine.Rendering.RenderGraphModule.RenderGraph, Unity.RenderPipelines.Core.Runtime") != null,
                 ["renderGraphMode"] = "inspect-active-pipeline-settings",
                 ["cameras"] = new JArray(UnityEngine.Object.FindObjectsOfType<Camera>()
-                    .Select(camera => new JObject { ["name"] = camera.name, ["instanceId"] = camera.GetInstanceID(),
+                    .Select(camera => new JObject { ["name"] = camera.name, ["instanceId"] = MCPForUnity.Runtime.Helpers.UnityObjectIdCompat.GetInstanceIDCompat(camera),
                         ["enabled"] = camera.enabled, ["width"] = camera.pixelWidth, ["height"] = camera.pixelHeight,
                         ["allowHDR"] = camera.allowHDR, ["allowMSAA"] = camera.allowMSAA })),
                 ["managedImportPipeline"] = "preserve-existing", ["managedImportScope"] = "manifested-draw-and-pass-implementation",

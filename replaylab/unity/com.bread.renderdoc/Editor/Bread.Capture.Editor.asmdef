@@ -1,6 +1,6 @@
 {
   "name": "Bread.Capture.Editor",
-  "references": ["MCPForUnity.Editor", "Bread.Capture.Runtime"],
+  "references": ["MCPForUnity.Editor", "MCPForUnity.Runtime", "Bread.Capture.Runtime"],
   "includePlatforms": ["Editor"],
   "overrideReferences": true,
   "precompiledReferences": ["Newtonsoft.Json.dll"],

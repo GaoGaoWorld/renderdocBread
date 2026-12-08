@@ -1,4 +1,5 @@
 using System;
+using MCPForUnity.Runtime.Helpers;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
@@ -24,7 +25,7 @@ namespace Bread.Editor
         {
             var pipeline = GraphicsSettings.currentRenderPipeline;
             var scene = SceneView.sceneViews.Cast<SceneView>().FirstOrDefault(v => v.camera == camera);
-            var row = new JObject { ["cameraId"]=camera.GetInstanceID(), ["name"]=camera.name,
+            var row = new JObject { ["cameraId"]=camera.GetInstanceIDCompat(), ["name"]=camera.name,
                 ["cameraType"]=camera.cameraType.ToString(), ["enabled"]=camera.enabled,
                 ["width"]=camera.pixelWidth, ["height"]=camera.pixelHeight, ["cullingMask"]=camera.cullingMask,
                 ["scaledWidth"]=camera.scaledPixelWidth,["scaledHeight"]=camera.scaledPixelHeight,
@@ -37,7 +38,7 @@ namespace Bread.Editor
                 ["near"]=camera.nearClipPlane,
                 ["far"]=camera.farClipPlane, ["fov"]=camera.fieldOfView, ["orthographic"]=camera.orthographic,
                 ["renderSequence"]=BreadCameraEvidence.Sequence(camera),
-                ["targetTextureId"]=camera.targetTexture ? camera.targetTexture.GetInstanceID() : 0,
+                ["targetTextureId"]=camera.targetTexture ? camera.targetTexture.GetInstanceIDCompat() : 0,
                 ["pipelineAsset"]=pipeline ? AssetDatabase.GetAssetPath(pipeline) : "built-in",
                 ["features"]=new JArray() };
             var projectionAspect = Mathf.Abs(camera.nonJitteredProjectionMatrix.m11 / camera.nonJitteredProjectionMatrix.m00);
@@ -115,11 +116,11 @@ namespace Bread.Editor
         }
         static void End(ScriptableRenderContext context,Camera camera)
         {
-            if(!listening||!ids.Contains(camera.GetInstanceID())||requestId!=BreadPassCapture.RequestId)return;
-            string key=camera.GetInstanceID()+"|Bread.View.Final";
+            if(!listening||!ids.Contains(camera.GetInstanceIDCompat())||requestId!=BreadPassCapture.RequestId)return;
+            string key=camera.GetInstanceIDCompat()+"|Bread.View.Final";
             if(!BreadPassCapture.Pending().Contains(key))return;
             var target=camera.targetTexture;
-            if(!target){unavailable[camera.GetInstanceID()]="backbuffer: install the explicit final-camera-target probe adapter; no intermediate or other camera was substituted";return;}
+            if(!target){unavailable[camera.GetInstanceIDCompat()]="backbuffer: install the explicit final-camera-target probe adapter; no intermediate or other camera was substituted";return;}
             var cmd=new CommandBuffer { name="Bread actual view output observation" };
             try { BreadPassCapture.Record(cmd,target,"Bread.View.Final","SRP-endCameraRendering; camera target before editor handles",camera,true);context.ExecuteCommandBuffer(cmd); }
             finally { cmd.Release(); }
@@ -134,13 +135,13 @@ namespace Bread.Editor
                     if(listening)return new {success=true,data=new {status="existing-request-pending",requestId}};
                     var selected=(p["camera_ids"] as JArray)?.Values<int>().Distinct().ToArray();
                     if(selected==null||selected.Length==0||selected.Length>8)throw new ArgumentException("Select one to eight observed camera IDs, including distinct Scene and Game cameras for dual-view acceptance.");
-                    var cameras=BreadInspectCameraRendering.Cameras();if(selected.Any(id=>!cameras.Any(c=>c.GetInstanceID()==id)))throw new ArgumentException("A selected view no longer exists; inspect cameras again.");
+                    var cameras=BreadInspectCameraRendering.Cameras();if(selected.Any(id=>!cameras.Any(c=>c.GetInstanceIDCompat()==id)))throw new ArgumentException("A selected view no longer exists; inspect cameras again.");
                     Stop();unavailable.Clear();ids=selected;timedOut=false;timedOutPending=Array.Empty<string>();
                     int warmup=p.Value<int?>("warmup_renders")??0;
                     double timeout=p.Value<double?>("timeout_seconds")??15;
                     if(warmup<0||warmup>120||Double.IsNaN(timeout)||Double.IsInfinity(timeout)||timeout<1||timeout>60)
                         throw new ArgumentException("Use warmup_renders 0..120 and finite timeout_seconds 1..60.");
-                    var minimum=ids.ToDictionary(id=>id,id=>BreadCameraEvidence.Sequence(cameras.First(c=>c.GetInstanceID()==id))+warmup+1);
+                    var minimum=ids.ToDictionary(id=>id,id=>BreadCameraEvidence.Sequence(cameras.First(c=>c.GetInstanceIDCompat()==id))+warmup+1);
                     BreadPassCapture.Request(new[]{"Bread.View.Final"},Path.GetFullPath("Library/Bread/ViewCaptures/"+Guid.NewGuid().ToString("N")),ids,minimum);
                     requestId=BreadPassCapture.RequestId;deadline=EditorApplication.timeSinceStartup+timeout;
                     listening=true;RenderPipelineManager.endCameraRendering+=End;EditorApplication.update+=Update;

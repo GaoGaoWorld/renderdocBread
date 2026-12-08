@@ -1,4 +1,5 @@
 using System;
+using MCPForUnity.Runtime.Helpers;
 using System.Collections.Generic;
 using System.Linq;
 using MCPForUnity.Editor.Tools;
@@ -17,7 +18,7 @@ namespace Bread.Editor
             try
             {
                 int id=p.Value<int>("camera_id");
-                var window=SceneView.sceneViews.Cast<SceneView>().FirstOrDefault(v=>v.camera && v.camera.GetInstanceID()==id);
+                var window=SceneView.sceneViews.Cast<SceneView>().FirstOrDefault(v=>v.camera && v.camera.GetInstanceIDCompat()==id);
                 if (!window) throw new ArgumentException("Inspect cameras and select an existing Scene camera.");
                 string action=p.Value<string>("action")??"request";
                 if (action=="restore")

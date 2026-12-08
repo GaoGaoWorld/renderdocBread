@@ -1,4 +1,5 @@
 using System;
+using MCPForUnity.Runtime.Helpers;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
@@ -33,10 +34,10 @@ public static class BreadPassCapture {
  }
  public static void Record(CommandBuffer commands,RenderTexture source,string passId,string fixtureId="",Camera camera=null,bool finalCameraOutput=false){
   camera=camera?camera:BreadCameraEvidence.CurrentCamera?BreadCameraEvidence.CurrentCamera:Camera.current;
-  string selected=(camera?camera.GetInstanceID():0)+"|"+passId;
+  string selected=(camera?camera.GetInstanceIDCompat():0)+"|"+passId;
   string key=requested.Contains(selected)?selected:passId;
   if(source==null||commands==null||!requested.Contains(key))return;
-  if(camera && minimumSequences.TryGetValue(camera.GetInstanceID(),out var minimum) && BreadCameraEvidence.Sequence(camera)<minimum)return;
+  if(camera && minimumSequences.TryGetValue(camera.GetInstanceIDCompat(),out var minimum) && BreadCameraEvidence.Sequence(camera)<minimum)return;
   long bytes=(long)source.width*source.height*32;
   if(bytes>256L*1024*1024){requested.Remove(key);results[key]="readback-too-large; capture a smaller ROI or tile the output";return;}
   if(inFlight>=2||inFlightBytes+bytes>256L*1024*1024){results[key]="waiting-readback-budget; freeze inputs across capture frames";return;}
@@ -49,7 +50,7 @@ public static class BreadPassCapture {
   inFlight++;inFlightBytes+=bytes;
   var path=Path.Combine(folder,"Module_"+Guid.NewGuid().ToString("N")+".rgba32f");
   var metadata=new Metadata{path=path,passId=passId,fixtureId=fixtureId,sourceFormat=source.graphicsFormat.ToString(),width=copy.width,height=copy.height,
-   unityFrame=Time.frameCount,cameraId=camera?camera.GetInstanceID():0,cameraName=camera?camera.name:"",cameraType=camera?camera.cameraType.ToString():"unobserved",
+   unityFrame=Time.frameCount,cameraId=camera?camera.GetInstanceIDCompat():0,cameraName=camera?camera.name:"",cameraType=camera?camera.cameraType.ToString():"unobserved",
    renderSequence=BreadCameraEvidence.Sequence(camera),sourceSamples=source.antiAliasing,finalCameraOutput=finalCameraOutput,
    worldToCamera=camera?camera.worldToCameraMatrix:Matrix4x4.identity,projection=camera?camera.projectionMatrix:Matrix4x4.identity,
    nonJitteredProjection=camera?camera.nonJitteredProjectionMatrix:Matrix4x4.identity,cameraPosition=camera?camera.transform.position:Vector3.zero,

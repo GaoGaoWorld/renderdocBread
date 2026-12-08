@@ -89,6 +89,12 @@ def prepare(editor: Path) -> Path:
     (project / "Packages/com.coplaydev.unity-mcp").mkdir()
     (project / "Packages/com.coplaydev.unity-mcp/package.json").write_text(json.dumps({
         "name": "com.coplaydev.unity-mcp", "version": "10.3.0", "displayName": "Compile-only MCP metadata stub"}))
+    (project / "Assets/MCPStub/MCPForUnity.Runtime.asmdef").write_text(json.dumps({"name": "MCPForUnity.Runtime"}))
+    (project / "Assets/MCPStub/UnityObjectIdCompat.cs").write_text("""namespace MCPForUnity.Runtime.Helpers {
+    public static class UnityObjectIdCompat {
+        public static int GetInstanceIDCompat(this UnityEngine.Object value) => value.GetInstanceID();
+    }
+}""")
     (project / "Assets/MCPStub/Editor/MCPForUnity.Editor.asmdef").write_text(json.dumps({"name": "MCPForUnity.Editor", "includePlatforms": ["Editor"]}))
     (project / "Assets/MCPStub/Editor/McpAttributes.cs").write_text('''using System;
 namespace MCPForUnity.Editor { public static class McpCiBoot { public static void StartStdioForCi() {} } }

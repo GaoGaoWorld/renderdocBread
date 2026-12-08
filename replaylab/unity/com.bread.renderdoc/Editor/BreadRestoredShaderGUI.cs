@@ -5,6 +5,11 @@ using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
+#if UNITY_6000_6_OR_NEWER
+using PropertyKind = UnityEngine.Rendering.ShaderPropertyType;
+#else
+using PropertyKind = UnityEditor.MaterialProperty.PropType;
+#endif
 
 namespace Bread.Editor
 {
@@ -75,6 +80,24 @@ namespace Bread.Editor
             return index >= 0 && material.shader.GetPropertyAttributes(index).Length > 0;
         }
 
+        static PropertyKind PropertyType(MaterialProperty property)
+        {
+#if UNITY_6000_6_OR_NEWER
+            return property.propertyType;
+#else
+            return property.type;
+#endif
+        }
+
+        static bool IsVisible(MaterialProperty property)
+        {
+#if UNITY_6000_6_OR_NEWER
+            return (property.propertyFlags & UnityEngine.Rendering.ShaderPropertyFlags.HideInInspector) == 0;
+#else
+            return (property.flags & MaterialProperty.PropFlags.HideInInspector) == 0;
+#endif
+        }
+
         void Draw(MaterialEditor editor, MaterialProperty property, JObject descriptor)
         {
             var label = (string)descriptor?["label"];
@@ -84,7 +107,7 @@ namespace Bread.Editor
             var material = editor.target as Material;
             var control = (string)descriptor?["control"];
             // Native ShaderLab drawers retain their keyword/enum semantics.
-            if (material != null && !HasDrawer(material, property) && control == "color" && property.type == MaterialProperty.PropType.Vector)
+            if (material != null && !HasDrawer(material, property) && control == "color" && PropertyType(property) == PropertyKind.Vector)
             {
                 var vector = property.vectorValue;
                 var oldMixed = EditorGUI.showMixedValue;
@@ -102,11 +125,11 @@ namespace Bread.Editor
                 }
                 finally { EditorGUI.showMixedValue = oldMixed; }
             }
-            else if (material != null && !HasDrawer(material, property) && control == "slider" && property.type == MaterialProperty.PropType.Float)
+            else if (material != null && !HasDrawer(material, property) && control == "slider" && PropertyType(property) == PropertyKind.Float)
                 DrawSlider(editor, property, descriptor, content);
             else editor.ShaderProperty(property, content);
 
-            if (property.type == MaterialProperty.PropType.Texture && !property.hasMixedValue && property.textureValue != null)
+            if (PropertyType(property) == PropertyKind.Texture && !property.hasMixedValue && property.textureValue != null)
             {
                 var texture = property.textureValue;
                 var depth = texture is Texture3D ? ((Texture3D)texture).depth : texture is Texture2DArray ? ((Texture2DArray)texture).depth : 1;
@@ -142,16 +165,16 @@ namespace Bread.Editor
 
         public override void OnGUI(MaterialEditor editor, MaterialProperty[] properties)
         {
-            var visible = properties.Where(p => (p.flags & MaterialProperty.PropFlags.HideInInspector) == 0).ToArray();
+            var visible = properties.Where(IsVisible).ToArray();
             var descriptors = visible.ToDictionary(p => p.name, p => Descriptor(editor, p.name));
-            var textures = visible.Where(p => p.type == MaterialProperty.PropType.Texture).ToArray();
+            var textures = visible.Where(p => PropertyType(p) == PropertyKind.Texture).ToArray();
             if (textures.Length > 0)
             {
                 EditorGUILayout.LabelField(Text("Textures", "贴图"), EditorStyles.boldLabel);
                 foreach (var property in textures) Draw(editor, property, descriptors[property.name]);
             }
-            foreach (var group in visible.Where(p => p.type != MaterialProperty.PropType.Texture).GroupBy(p =>
-                (string)descriptors[p.name]?["group"] ?? (p.type == MaterialProperty.PropType.Color || (string)descriptors[p.name]?["control"] == "color"
+            foreach (var group in visible.Where(p => PropertyType(p) != PropertyKind.Texture).GroupBy(p =>
+                (string)descriptors[p.name]?["group"] ?? (PropertyType(p) == PropertyKind.Color || (string)descriptors[p.name]?["control"] == "color"
                     ? Text("Colors", "颜色") : Text("Parameters", "参数"))))
             {
                 EditorGUILayout.Space();

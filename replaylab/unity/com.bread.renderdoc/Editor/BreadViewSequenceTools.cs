@@ -1,4 +1,5 @@
 using System;
+using MCPForUnity.Runtime.Helpers;
 using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Tools;
@@ -73,7 +74,7 @@ namespace Bread.Editor
                         Double.IsNaN(timeout)||Double.IsInfinity(timeout)||timeout<5||timeout>120)
                         throw new ArgumentException("Use 1..4 existing camera IDs, sample_count 3..16, warmup_renders 0..120, finite timeout_seconds 5..120.");
                     var existing=BreadInspectCameraRendering.Cameras();
-                    if(selected.Any(value=>!existing.Any(c=>c.GetInstanceID()==value)))throw new ArgumentException("Inspect current cameras; a selected view is absent.");
+                    if(selected.Any(value=>!existing.Any(c=>c.GetInstanceIDCompat()==value)))throw new ArgumentException("Inspect current cameras; a selected view is absent.");
                     cameras=selected;sampleCount=count;completed=0;samples.Clear();diagnostic=null;
                     scenario=(string)p["scenario"]??"stationary";
                     if(scenario.Length>128)throw new ArgumentException("Use a short scenario label.");

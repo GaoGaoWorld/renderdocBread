@@ -1,6 +1,6 @@
 {
   "name": "Bread.UnityConnection.Editor",
-  "references": ["MCPForUnity.Editor"],
+  "references": ["MCPForUnity.Editor", "MCPForUnity.Runtime"],
   "includePlatforms": ["Editor"],
   "autoReferenced": true,
   "overrideReferences": true,

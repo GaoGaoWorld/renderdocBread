@@ -1,4 +1,5 @@
 {
   "name": "Bread.Capture.Runtime",
+  "references": ["MCPForUnity.Runtime"],
   "autoReferenced": true
 }

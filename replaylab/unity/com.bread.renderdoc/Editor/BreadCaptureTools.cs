@@ -1,4 +1,5 @@
 using System;
+using MCPForUnity.Runtime.Helpers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -418,7 +419,7 @@ namespace Bread.Editor
                     readTarget = Bread.BreadCapturePassEvidence.RecordedOutput(name) ?? Shader.GetGlobalTexture(name) as RenderTexture;
                     if (readTarget == null) throw new NotSupportedException("unsupported_target_output: the named output is absent or is not a persistent RenderTexture. Retain the pass output until readback.");
                 }
-                var producer = executed.LastOrDefault(item => item.outputInstanceId == readTarget.GetInstanceID() && item.writes.Length > 0);
+                var producer = executed.LastOrDefault(item => item.outputInstanceId == readTarget.GetInstanceIDCompat() && item.writes.Length > 0);
                 var renderPlan = result["renderPlan"] as JObject;
                 if (outputKind == "global-texture" && (producer == null || !(renderPlan?["passes"] is JArray planned) || !planned.Any(pass => (string)pass["id"] == producer.passId)))
                     throw new InvalidOperationException("target_output_not_produced_this_render: the selected texture must be the exact output recorded by a planned pass in this camera render.");
@@ -465,7 +466,7 @@ namespace Bread.Editor
                     ["nonFiniteComponents"] = nonFinite, ["alphaMode"] = "opaque-rgb", ["capturedAtUtc"] = DateTime.UtcNow.ToString("O") };
                 result["displayMapping"] = mapping.DeepClone(); result["targetOutput"] = outputSelection.DeepClone();
                 result["targetOutputEvidence"] = new JObject { ["currentRender"] = true, ["producerPassId"] = producer?.passId,
-                    ["outputInstanceId"] = readTarget.GetInstanceID(), ["outputVersion"] = producer?.outputVersion,
+                    ["outputInstanceId"] = readTarget.GetInstanceIDCompat(), ["outputVersion"] = producer?.outputVersion,
                     ["renderId"] = result["renderExecutionId"], ["cameraName"] = camera.name,
                     ["graphicsFormat"] = format.ToString(), ["width"] = readTarget.width, ["height"] = readTarget.height };
                 result["renderCamera"] = BreadCaptureConfiguration.CameraSnapshot(camera);
